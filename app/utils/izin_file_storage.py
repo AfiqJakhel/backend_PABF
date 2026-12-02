@@ -27,12 +27,15 @@ EXTENSION_MIME_MAP = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
+    ".webp": "image/webp",
     ".pdf": "application/pdf",
 }
 
 
 def detect_mime_from_magic_bytes(header: bytes) -> Optional[str]:
     """Mendeteksi MIME type sebenarnya dari byte awal file."""
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "image/webp"
     for mime, signatures in MAGIC_SIGNATURES.items():
         for sig in signatures:
             if header.startswith(sig):
@@ -40,37 +43,33 @@ def detect_mime_from_magic_bytes(header: bytes) -> Optional[str]:
     return None
 
 
-def validate_izin_document(file: Optional[FileStorage], max_size_bytes: int = 5 * 1024 * 1024) -> Tuple[bool, Optional[str], Optional[str], int]:
-    """
-    Validasi file dokumen pengajuan izin.
-
-    Returns:
-        (is_valid: bool, error_message: Optional[str], mime_type: Optional[str], file_size: int)
-    """
+def validate_uploaded_file(
+    file: Optional[FileStorage],
+    allowed_extensions: set,
+    max_size_bytes: int = 5 * 1024 * 1024,
+    check_content_type: bool = False,
+) -> Tuple[bool, Optional[str], Optional[str], int]:
+    """Validasi umum file upload dengan magic bytes."""
     if not file or not file.filename:
-        return False, "File dokumen wajib diunggah.", None, 0
+        return False, "File wajib diunggah.", None, 0
 
-    original_filename = file.filename
-    _, ext = os.path.splitext(original_filename.lower())
+    _, ext = os.path.splitext(file.filename.lower())
+    if ext not in allowed_extensions:
+        return False, f"Format file '{ext}' tidak didukung.", None, 0
 
-    if ext not in EXTENSION_MIME_MAP:
-        return False, f"Format file '{ext}' tidak didukung. Harap unggah JPG, PNG, atau PDF.", None, 0
+    expected_mime = EXTENSION_MIME_MAP.get(ext)
 
-    expected_mime = EXTENSION_MIME_MAP[ext]
-
-    # Cek ukuran file
     file.seek(0, os.SEEK_END)
     size = file.tell()
     file.seek(0)
 
     if size == 0:
-        return False, "File dokumen tidak boleh kosong.", None, 0
+        return False, "File tidak boleh kosong.", None, 0
 
     if size > max_size_bytes:
         max_mb = max_size_bytes // (1024 * 1024)
-        return False, f"Ukuran file dokumen melebihi batas maksimal {max_mb} MB.", None, 0
+        return False, f"Ukuran file melebihi batas maksimal {max_mb} MB.", None, 0
 
-    # Baca header untuk verifikasi magic bytes
     header = file.read(16)
     file.seek(0)
 
@@ -78,11 +77,33 @@ def validate_izin_document(file: Optional[FileStorage], max_size_bytes: int = 5 
     if not actual_mime:
         return False, "Konten file tidak valid atau rusak (gagal verifikasi tanda tangan format).", None, 0
 
-    # Pastikan ekstensi cocok dengan tipe biner
     if actual_mime != expected_mime:
         return False, f"Ekstensi file '{ext}' tidak cocok dengan tipe konten sebenarnya.", None, 0
 
+    if check_content_type and file.mimetype and file.mimetype != "application/octet-stream":
+        if file.mimetype.lower() != actual_mime:
+            return False, "Content-Type tidak cocok dengan isi file sebenarnya.", None, 0
+
     return True, None, actual_mime, size
+
+
+def validate_izin_document(file: Optional[FileStorage], max_size_bytes: int = 5 * 1024 * 1024) -> Tuple[bool, Optional[str], Optional[str], int]:
+    """Validasi file dokumen pengajuan izin (JPG, PNG, PDF)."""
+    return validate_uploaded_file(
+        file,
+        allowed_extensions={".jpg", ".jpeg", ".png", ".pdf"},
+        max_size_bytes=max_size_bytes,
+    )
+
+
+def validate_absensi_photo(file: Optional[FileStorage], max_size_bytes: int = 5 * 1024 * 1024) -> Tuple[bool, Optional[str], Optional[str], int]:
+    """Validasi foto absensi (JPEG, PNG, WebP) termasuk kesesuaian Content-Type."""
+    return validate_uploaded_file(
+        file,
+        allowed_extensions={".jpg", ".jpeg", ".png", ".webp"},
+        max_size_bytes=max_size_bytes,
+        check_content_type=True,
+    )
 
 
 def save_izin_document(file: FileStorage) -> Tuple[str, str, str, int]:

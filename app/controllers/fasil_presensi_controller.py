@@ -493,7 +493,8 @@ def export_rekap():
         lokasi_valid = "Ya" if r.area_absensi_id else "Tidak (Luar Zona)"
         area_str = r.area.nama if r.area else "-"
 
-        writer.writerow([
+        from app.utils.csv_safety import sanitize_csv_cell
+        writer.writerow([sanitize_csv_cell(v) for v in [
             r.nim,
             mhs_nama,
             gedung.nama_gedung,
@@ -507,7 +508,7 @@ def export_rekap():
             str(r.latitude) if r.latitude else "-",
             str(r.longitude) if r.longitude else "-",
             area_str
-        ])
+        ]])
 
     csv_data = output.getvalue()
     safe_gedung = gedung.nama_gedung.replace(" ", "_").lower()

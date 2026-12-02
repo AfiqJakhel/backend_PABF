@@ -28,9 +28,15 @@ def get_fasil_assigned_building(fasil_id: int) -> Tuple[Optional[Gedung], Option
         return None, "Pengguna bukan fasilitator atau admin yang valid."
 
     if fasil.role == 'admin':
-        gedung = Gedung.query.first()
+        from flask import request
+        gedung_id = request.args.get('gedung_id', type=int)
+        if not gedung_id and request.is_json:
+            gedung_id = (request.get_json(silent=True) or {}).get('gedung_id')
+        if not gedung_id:
+            return None, "Admin wajib menyertakan parameter 'gedung_id'."
+        gedung = db.session.get(Gedung, int(gedung_id))
         if not gedung:
-            return None, "Belum ada gedung asrama yang terdaftar di sistem."
+            return None, f"Gedung dengan ID {gedung_id} tidak ditemukan."
         return gedung, None
 
     # Check 1-to-1 building mapping

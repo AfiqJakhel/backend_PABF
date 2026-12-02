@@ -29,6 +29,12 @@ class Presensi(db.Model):
         nullable=True,
         index=True
     )
+    sesi_absensi_id = db.Column(
+        db.Integer,
+        db.ForeignKey('kegiatan.id', ondelete='SET NULL'),
+        nullable=True,
+        index=True
+    )
     status = db.Column(db.String(20), nullable=False, default='hadir') # 'hadir', 'terlambat', 'alfa', 'izin'
     foto_wajah = db.Column(db.String(255), nullable=True)
     keterangan = db.Column(db.Text, nullable=True)
@@ -88,7 +94,7 @@ class Presensi(db.Model):
             'area_nama': area_nama,
             'location_valid': bool(self.area_absensi_id),
             'status': self.status,
-            'foto_wajah': self.foto_wajah,
+            'foto_url': f"/api/presensi/{self.id}/foto" if self.foto_wajah else None,
             'keterangan': self.keterangan,
             'created_at': self.created_at.isoformat() if self.created_at else None
         }

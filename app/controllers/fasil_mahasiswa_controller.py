@@ -10,6 +10,7 @@ IDOR Protection: Mahasiswa di luar gedung binaan akan ditolak dengan HTTP 403 Fo
 
 import io
 import csv
+import secrets
 import random
 from flask import request, jsonify, Response
 from app.core.extensions import db
@@ -212,7 +213,13 @@ def tambah_mahasiswa_fasil():
     email = str(body.get("email", "")).strip() or None
     asal = str(body.get("asal", "")).strip() or None
     jekel_input = str(body.get("jekel", "")).strip() or None
-    password = str(body.get("password", "")).strip() or nim
+    password_raw = str(body.get("password", "")).strip()
+    generated_password = None
+    if not password_raw:
+        generated_password = secrets.token_urlsafe(10)
+        password = generated_password
+    else:
+        password = password_raw
 
     if not nim or not nama:
         return jsonify({
@@ -306,6 +313,7 @@ def tambah_mahasiswa_fasil():
         jekel=normalized_jekel
     )
     new_mhs.set_password(password)
+    new_mhs.must_change_password = True
 
     db.session.add(new_mhs)
     db.session.commit()
@@ -605,7 +613,7 @@ def import_mahasiswa_csv():
         lantai_raw = str(row.get(header_map.get("lantai", ""), "")).strip()
         jekel_raw = str(row.get(header_map.get("jekel", ""), "")).strip() or None
         custom_pwd = str(row.get(header_map.get("password", ""), "")).strip()
-        initial_password = custom_pwd if custom_pwd else nim
+        initial_password = custom_pwd if custom_pwd else secrets.token_urlsafe(10)
 
         if not nim or not nama:
             error_list.append(f"Baris {idx}: NIM dan Nama Panjang wajib diisi.")
@@ -717,6 +725,7 @@ def import_mahasiswa_csv():
                 jekel=target_jenis
             )
             new_student.set_password(initial_password)
+            new_student.must_change_password = True
             db.session.add(new_student)
             total_gedung_occupants += 1
             success_count += 1

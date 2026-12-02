@@ -15,6 +15,7 @@ class User(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default='mahasiswa') # 'mahasiswa', 'fasil', 'admin'
     kamar_id = db.Column(db.Integer, db.ForeignKey('kamar.id', ondelete='SET NULL'), nullable=True, index=True)
+    must_change_password = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

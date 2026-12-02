@@ -36,8 +36,8 @@ from app.utils.rate_limiter import login_rate_limiter
 @pytest.fixture(scope="function", autouse=True)
 def clean_db(app):
     """Membersihkan dan mengisi ulang database sebelum tiap test function."""
-    login_rate_limiter._attempts.clear()
     with app.app_context():
+        login_rate_limiter.clear_all()
         # Kosongkan semua tabel
         IzinDokumen.query.delete()
         Izin.query.delete()

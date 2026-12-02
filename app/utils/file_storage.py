@@ -1,4 +1,4 @@
-﻿"""
+"""
 Helper untuk menyimpan dan mengelola file upload (foto absensi).
 Mengikuti pattern util yang sudah ada (geofence.py, polygon.py).
 
@@ -70,8 +70,8 @@ def save_absensi_photo(file, user_id: int) -> str:
     Raises:
         OSError: Jika direktori tidak dapat dibuat atau file tidak dapat ditulis.
     """
-    upload_root = current_app.config["UPLOAD_FOLDER"]
-    user_folder = os.path.join(upload_root, "absensi", str(user_id))
+    upload_root = current_app.config["ABSENSI_UPLOAD_FOLDER"]
+    user_folder = os.path.join(upload_root, str(user_id))
     os.makedirs(user_folder, exist_ok=True)
 
     now = datetime.utcnow()
@@ -83,8 +83,8 @@ def save_absensi_photo(file, user_id: int) -> str:
     abs_path = os.path.join(user_folder, filename)
     file.save(abs_path)
 
-    # Return path relatif terhadap UPLOAD_FOLDER
-    return os.path.join("absensi", str(user_id), filename).replace("\\", "/")
+    # Return path relatif terhadap ABSENSI_UPLOAD_FOLDER
+    return os.path.join(str(user_id), filename).replace("\\", "/")
 
 
 def delete_file(relative_path: str) -> None:
@@ -98,7 +98,7 @@ def delete_file(relative_path: str) -> None:
     if not relative_path:
         return
     try:
-        upload_root = current_app.config["UPLOAD_FOLDER"]
+        upload_root = current_app.config["ABSENSI_UPLOAD_FOLDER"]
         abs_path = os.path.join(upload_root, relative_path)
         if os.path.isfile(abs_path):
             os.remove(abs_path)

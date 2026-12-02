@@ -130,7 +130,8 @@ class IzinService:
         if err:
             return None, err, status_code
 
-        now = datetime.utcnow()
+        from app.utils.waktu import now_jakarta
+        now = now_jakarta()
         success = IzinRepository.atomic_cancel(izin_id=izin_id, mahasiswa_id=user.id, cancelled_at=now)
         if not success:
             return None, "Gagal membatalkan izin: status izin telah berubah atau sudah diproses.", 409
@@ -150,7 +151,8 @@ class IzinService:
 
         target_status = parsed_data["status"]
         catatan = parsed_data.get("catatan")
-        now = datetime.utcnow()
+        from app.utils.waktu import now_jakarta
+        now = now_jakarta()
 
         success = IzinRepository.atomic_review(
             izin_id=izin_id,
