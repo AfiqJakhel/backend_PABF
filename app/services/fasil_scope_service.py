@@ -26,7 +26,13 @@ def get_fasil_assigned_building(fasil_id: int) -> Tuple[Optional[Gedung], Option
     fasil = User.query.filter_by(id=fasil_id).first()
     if not fasil or fasil.role not in ('fasil', 'admin'):
         return None, "Pengguna bukan fasilitator atau admin yang valid."
-    
+
+    if fasil.role == 'admin':
+        gedung = Gedung.query.first()
+        if not gedung:
+            return None, "Belum ada gedung asrama yang terdaftar di sistem."
+        return gedung, None
+
     # Check 1-to-1 building mapping
     gedung = Gedung.query.filter_by(user_id=fasil_id).first()
     if not gedung:
