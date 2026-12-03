@@ -90,7 +90,7 @@ def login():
         "access_token",
         access_token,
         httponly=True,
-        secure=not current_app.debug,
+        secure=request.is_secure,
         samesite="Lax",
         path="/",
     )

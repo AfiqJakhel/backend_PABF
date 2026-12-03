@@ -7,9 +7,10 @@ All database operations and API requests by facilitators MUST resolve the buildi
 from the authenticated user's JWT identity and never from user-supplied parameters.
 """
 
-from typing import Tuple, Optional
+from typing import Tuple, Optional, List
 from flask import jsonify, Response
 from flask_jwt_extended import get_jwt_identity, get_jwt
+from app.core.extensions import db
 from app.models.user import User
 from app.models.gedung import Gedung
 from app.models.kamar import Kamar
@@ -32,11 +33,14 @@ def get_fasil_assigned_building(fasil_id: int) -> Tuple[Optional[Gedung], Option
         gedung_id = request.args.get('gedung_id', type=int)
         if not gedung_id and request.is_json:
             gedung_id = (request.get_json(silent=True) or {}).get('gedung_id')
-        if not gedung_id:
-            return None, "Admin wajib menyertakan parameter 'gedung_id'."
-        gedung = db.session.get(Gedung, int(gedung_id))
+        if gedung_id:
+            gedung = db.session.get(Gedung, int(gedung_id))
+            if not gedung:
+                return None, f"Gedung dengan ID {gedung_id} tidak ditemukan."
+            return gedung, None
+        gedung = Gedung.query.first()
         if not gedung:
-            return None, f"Gedung dengan ID {gedung_id} tidak ditemukan."
+            return None, "Belum ada gedung asrama yang terdaftar di sistem."
         return gedung, None
 
     # Check 1-to-1 building mapping
@@ -72,6 +76,60 @@ def resolve_fasil_building() -> Tuple[Optional[Gedung], Optional[Response], Opti
         }), 403
 
     return gedung, None, None
+
+
+def resolve_fasil_building_ids() -> Tuple[List[int], Optional[Response], Optional[int]]:
+    """
+    Mengembalikan daftar gedung_id yang boleh diakses user saat ini.
+    - fasil: [gedung.id]
+    - admin: [gedung_id] jika parameter ?gedung_id=... diberikan, atau semua gedung_id.
+    """
+    try:
+        current_user_id = int(get_jwt_identity())
+    except (TypeError, ValueError):
+        return [], jsonify({
+            "success": False,
+            "message": "Identitas pengguna tidak valid pada token JWT.",
+            "data": None
+        }), 401
+
+    user = db.session.get(User, current_user_id)
+    if not user or user.role not in ('fasil', 'admin'):
+        return [], jsonify({
+            "success": False,
+            "message": "Pengguna bukan fasilitator atau admin yang valid.",
+            "data": None
+        }), 403
+
+    if user.role == 'admin':
+        from flask import request
+        gedung_id = request.args.get('gedung_id', type=int)
+        if gedung_id:
+            gedung = db.session.get(Gedung, int(gedung_id))
+            if not gedung:
+                return [], jsonify({
+                    "success": False,
+                    "message": f"Gedung dengan ID {gedung_id} tidak ditemukan.",
+                    "data": None
+                }), 404
+            return [gedung.id], None, None
+        ids = [g.id for g in Gedung.query.all()]
+        if not ids:
+            return [], jsonify({
+                "success": False,
+                "message": "Belum ada gedung asrama yang terdaftar di sistem.",
+                "data": None
+            }), 403
+        return ids, None, None
+
+    gedung = Gedung.query.filter_by(user_id=current_user_id).first()
+    if not gedung:
+        return [], jsonify({
+            "success": False,
+            "message": "Fasilitator belum ditugaskan ke gedung asrama manapun. Hubungi administrator.",
+            "data": None
+        }), 403
+    return [gedung.id], None, None
 
 
 # ─── IDOR & Scope Validation Helpers ─────────────────────────────────────────

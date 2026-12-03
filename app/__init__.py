@@ -51,6 +51,7 @@ def create_app(config_class=None):
     cors_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
     cors.init_app(
         app,
+        supports_credentials=True,
         resources={
             r"/api/*": {"origins": cors_origins},
             r"/uploads/*": {"origins": cors_origins},

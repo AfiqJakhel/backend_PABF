@@ -49,13 +49,16 @@ class Config:
             )
         for env_name, val in (
             ('DB_USERNAME', cls._DB_USER),
-            ('DB_PASSWORD', cls._DB_PASSWORD),
             ('DB_NAME', cls._DB_NAME),
         ):
             if not val:
                 raise RuntimeError(
                     f"Konfigurasi database wajib '{env_name}' belum diset di environment."
                 )
+        if cls._DB_PASSWORD is None:
+            raise RuntimeError(
+                "Konfigurasi database wajib 'DB_PASSWORD' belum diset di environment."
+            )
 
     # Uploads
     UPLOAD_FOLDER = os.path.join(

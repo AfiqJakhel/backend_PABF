@@ -19,6 +19,7 @@ from app.models.kamar import Kamar
 from app.models.gedung import Gedung
 from app.services.fasil_scope_service import (
     resolve_fasil_building,
+    resolve_fasil_building_ids,
     validate_student_in_building,
     validate_kamar_in_building,
 )
@@ -88,19 +89,19 @@ def get_mahasiswa_fasil():
         search : str (opsional, filter nama, nama panggilan, NIM, email, asal)
         kamar  : str (opsional, filter nomor kamar)
     """
-    gedung, err_resp, code = resolve_fasil_building()
+    gedung_ids, err_resp, code = resolve_fasil_building_ids()
     if err_resp:
         return err_resp, code
 
     search = request.args.get("search", "").strip()
     kamar_filter = request.args.get("kamar", "").strip()
 
-    # Query mahasiswa yang kamarnya berada di gedung ini
+    # Query mahasiswa yang kamarnya berada di gedung scope user
     query = (
         User.query
         .join(Kamar, User.kamar_id == Kamar.id)
         .filter(User.role == 'mahasiswa')
-        .filter(Kamar.gedung_id == gedung.id)
+        .filter(Kamar.gedung_id.in_(gedung_ids))
     )
 
     if search:
@@ -133,16 +134,19 @@ def get_mahasiswa_fasil():
             "kamar_id": mhs.kamar_id,
             "nomor_kamar": mhs.kamar_ref.nomor_kamar if mhs.kamar_ref else "-",
             "lantai": mhs.kamar_ref.lantai if mhs.kamar_ref else 1,
-            "nama_gedung": gedung.nama_gedung,
+            "nama_gedung": mhs.kamar_ref.gedung.nama_gedung if (mhs.kamar_ref and mhs.kamar_ref.gedung) else "-",
             "created_at": mhs.created_at.isoformat() if mhs.created_at else None
         })
 
+    gedung = Gedung.query.filter_by(id=gedung_ids[0]).first() if len(gedung_ids) == 1 else None
+    nama_gedung_label = gedung.nama_gedung if gedung else "Semua Gedung"
+
     return jsonify({
         "success": True,
-        "message": f"Daftar mahasiswa gedung {gedung.nama_gedung} berhasil dimuat.",
+        "message": f"Daftar mahasiswa {nama_gedung_label} berhasil dimuat.",
         "data": {
-            "gedung_id": gedung.id,
-            "nama_gedung": gedung.nama_gedung,
+            "gedung_id": gedung.id if gedung else None,
+            "nama_gedung": nama_gedung_label,
             "total": len(items),
             "mahasiswa": items
         }
