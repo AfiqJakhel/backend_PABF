@@ -3,7 +3,8 @@ Schemas validasi input untuk Mahasiswa.
 Mengikuti pola validasi manual dari fasil_schemas.py.
 """
 
-from app.utils.file_storage import ALLOWED_CONTENT_TYPES, MAX_FILE_SIZE_BYTES
+from app.utils.file_storage import ALLOWED_CONTENT_TYPES
+from app.utils.izin_file_storage import validate_absensi_photo
 
 
 def validate_submit_absensi(form_data, files) -> tuple[list, dict]:
@@ -25,26 +26,11 @@ def validate_submit_absensi(form_data, files) -> tuple[list, dict]:
 
     # ── Foto ────────────────────────────────────────────────────────────────
     foto = files.get("foto")
-    if not foto or not foto.filename:
-        errors.append("File foto wajib diunggah.")
+    is_valid_foto, foto_err, _, _ = validate_absensi_photo(foto, max_size_bytes=5 * 1024 * 1024)
+    if not is_valid_foto:
+        errors.append(foto_err or "File foto tidak valid.")
     else:
-        content_type = (foto.content_type or "").lower().split(";")[0].strip()
-        if content_type not in ALLOWED_CONTENT_TYPES:
-            errors.append(
-                f"Format foto tidak didukung: '{content_type}'. "
-                "Gunakan JPEG, PNG, atau WebP."
-            )
-        else:
-            foto.seek(0, 2)
-            size = foto.tell()
-            foto.seek(0)
-            if size == 0:
-                errors.append("File foto tidak boleh kosong.")
-            elif size > MAX_FILE_SIZE_BYTES:
-                mb = MAX_FILE_SIZE_BYTES // (1024 * 1024)
-                errors.append(f"Ukuran foto melebihi batas {mb} MB.")
-            else:
-                parsed["foto"] = foto
+        parsed["foto"] = foto
 
     # ── Latitude ─────────────────────────────────────────────────────────────
     lat_raw = form_data.get("latitude", "")
@@ -68,9 +54,11 @@ def validate_submit_absensi(form_data, files) -> tuple[list, dict]:
     except (ValueError, TypeError):
         errors.append("'longitude' wajib diisi dan harus berupa angka desimal.")
 
-    # ── Accuracy (opsional) ──────────────────────────────────────────────────
+    # ── Accuracy (wajib) ─────────────────────────────────────────────────────
     acc_raw = form_data.get("accuracy")
-    if acc_raw is not None and acc_raw != "":
+    if acc_raw is None or str(acc_raw).strip() == "":
+        errors.append("Akurasi GPS ('accuracy') wajib dikirim.")
+    else:
         try:
             accuracy = float(acc_raw)
             if accuracy < 0:
@@ -79,8 +67,10 @@ def validate_submit_absensi(form_data, files) -> tuple[list, dict]:
                 parsed["accuracy"] = accuracy
         except (ValueError, TypeError):
             errors.append("'accuracy' harus berupa angka.")
-    else:
-        parsed["accuracy"] = None
+
+    # ── client_captured_at (opsional/ISO 8601) ───────────────────────────────
+    captured_raw = form_data.get("client_captured_at")
+    parsed["client_captured_at"] = str(captured_raw).strip() if captured_raw else None
 
     # ── Keterangan (opsional) ────────────────────────────────────────────────
     keterangan_raw = form_data.get("keterangan")

@@ -36,16 +36,18 @@ DEFAULT_SESI_SCHEDULE = {
 }
 
 
-def resolve_sesi_info(tipe_sesi: str, target_date: date = None, current_time: datetime = None) -> dict:
+from app.utils.waktu import now_jakarta, today_jakarta
+
+def resolve_sesi_info(tipe_sesi: str, target_date: date = None, current_time: datetime = None, gedung_id: int = None) -> dict:
     """
     Menentukan detail rentang waktu sesi untuk tanggal target.
     Mengutamakan data tabel SesiAbsensi di database jika telah dibuat oleh fasilitator.
     Jika tidak ada record kustom di database, menggunakan DEFAULT_SESI_SCHEDULE.
     """
     if target_date is None:
-        target_date = date.today()
+        target_date = today_jakarta()
     if current_time is None:
-        current_time = datetime.now()
+        current_time = now_jakarta()
 
     sesi_cfg = DEFAULT_SESI_SCHEDULE.get(tipe_sesi, {
         "tipe_sesi": tipe_sesi,

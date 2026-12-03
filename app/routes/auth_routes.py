@@ -1,7 +1,9 @@
 from flask import Blueprint, request, jsonify, current_app
-from flask_jwt_extended import create_access_token, jwt_required, get_jwt_identity
+from flask_jwt_extended import create_access_token, jwt_required, get_jwt_identity, get_jwt
 from werkzeug.security import generate_password_hash, check_password_hash
+from app.core.extensions import db
 from app.models.user import User
+from app.models.security import TokenBlocklist
 from app.utils.rate_limiter import login_rate_limiter
 
 auth_bp = Blueprint('auth', __name__)
@@ -13,7 +15,7 @@ _DUMMY_HASH = generate_password_hash("dummy_constant_password_12345")
 @auth_bp.route('/login', methods=['POST'])
 def login():
     """Endpoint untuk autentikasi pengguna (Mahasiswa, Fasilitator, Admin)."""
-    client_ip = request.headers.get('X-Forwarded-For', request.remote_addr or '127.0.0.1').split(',')[0].strip()
+    client_ip = request.remote_addr or '127.0.0.1'
 
     data = request.get_json(silent=True)
     if not data:
@@ -76,14 +78,85 @@ def login():
     }
     access_token = create_access_token(identity=str(user.id), additional_claims=additional_claims)
 
-    return jsonify({
+    resp = jsonify({
         "success": True,
         "message": "Login berhasil.",
         "data": {
             "access_token": access_token,
             "user": user.to_dict()
         }
+    })
+    resp.set_cookie(
+        "access_token",
+        access_token,
+        httponly=True,
+        secure=request.is_secure,
+        samesite="Lax",
+        path="/",
+    )
+    return resp, 200
+
+
+@auth_bp.route('/ganti-password', methods=['POST'])
+@jwt_required()
+def ganti_password():
+    """Mengubah password pengguna saat ini dan menonaktifkan flag must_change_password."""
+    user_id = int(get_jwt_identity())
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({"success": False, "message": "User tidak ditemukan.", "data": None}), 404
+
+    data = request.get_json(silent=True) or {}
+    old_pw = data.get("password_lama", "")
+    new_pw = data.get("password_baru", "")
+
+    if not old_pw or not new_pw:
+        return jsonify({
+            "success": False,
+            "message": "Password lama dan password baru wajib diisi.",
+            "data": None,
+        }), 400
+
+    if len(new_pw) < 6:
+        return jsonify({
+            "success": False,
+            "message": "Password baru minimal 6 karakter.",
+            "data": None,
+        }), 400
+
+    if not user.check_password(old_pw):
+        return jsonify({
+            "success": False,
+            "message": "Password lama tidak sesuai.",
+            "data": None,
+        }), 401
+
+    user.set_password(new_pw)
+    user.must_change_password = False
+    db.session.commit()
+
+    return jsonify({
+        "success": True,
+        "message": "Password berhasil diubah.",
+        "data": None,
     }), 200
+
+
+@auth_bp.route('/logout', methods=['POST'])
+@jwt_required()
+def logout():
+    """Mencabut access token saat ini dengan menyimpan JTI ke blocklist."""
+    jti = get_jwt().get("jti")
+    if jti and not db.session.query(TokenBlocklist.id).filter_by(jti=jti).first():
+        db.session.add(TokenBlocklist(jti=jti))
+        db.session.commit()
+    resp = jsonify({
+        "success": True,
+        "message": "Logout berhasil. Sesi telah diakhiri.",
+        "data": None,
+    })
+    resp.delete_cookie("access_token", path="/")
+    return resp, 200
 
 
 @auth_bp.route('/me', methods=['GET'])
@@ -91,7 +164,7 @@ def login():
 def me():
     """Mendapatkan profil pengguna yang sedang login berdasarkan JWT Token."""
     user_id = get_jwt_identity()
-    user = User.query.get(user_id)
+    user = db.session.get(User, int(user_id))
 
     if not user:
         return jsonify({

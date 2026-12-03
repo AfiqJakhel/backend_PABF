@@ -51,7 +51,8 @@ def role_required(*allowed_roles, verify_db: bool = False):
 
             if verify_db:
                 user_id = get_jwt_identity()
-                user = User.query.get(user_id)
+                from app.core.extensions import db
+                user = db.session.get(User, int(user_id))
                 if not user:
                     return jsonify({
                         "success": False,

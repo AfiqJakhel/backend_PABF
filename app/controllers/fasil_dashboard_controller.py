@@ -17,18 +17,18 @@ from app.models.kamar import Kamar
 from app.models.izin import Izin
 from app.models.sesi_absensi import Kegiatan
 from app.models.presensi import Presensi
-from app.services.fasil_scope_service import resolve_fasil_building
+from app.services.fasil_scope_service import resolve_fasil_building, resolve_fasil_building_ids
 
 
 def get_dashboard_summary():
     """
     GET /api/fasil/dashboard/summary
-    Mengambil data agregat komprehensif untuk halaman dashboard fasilitator.
-    Semua metrik terkunci pada gedung binaan fasilitator login.
+    Mengambil data agregat komprehensif untuk halaman dashboard fasilitator/admin.
     """
-    gedung, err_resp, code = resolve_fasil_building()
+    gedung_ids, err_resp, code = resolve_fasil_building_ids()
     if err_resp:
         return err_resp, code
+    gedung = Gedung.query.filter(Gedung.id.in_(gedung_ids)).first()
 
     today = date.today()
 
@@ -36,14 +36,14 @@ def get_dashboard_summary():
     mhs_list = (
         User.query
         .join(Kamar, User.kamar_id == Kamar.id)
-        .filter(User.role == 'mahasiswa', Kamar.gedung_id == gedung.id)
+        .filter(User.role == 'mahasiswa', Kamar.gedung_id.in_(gedung_ids))
         .all()
     )
     total_mhs = len(mhs_list)
     mhs_ids = [m.id for m in mhs_list]
 
     # 2. Distribusi Kamar & Lantai
-    kamar_list = gedung.daftar_kamar.order_by(Kamar.lantai, Kamar.nomor_kamar).all()
+    kamar_list = Kamar.query.filter(Kamar.gedung_id.in_(gedung_ids)).order_by(Kamar.lantai, Kamar.nomor_kamar).all()
     lantai_dict = {}
     for k in kamar_list:
         lt = k.lantai

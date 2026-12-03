@@ -7,20 +7,18 @@ load_dotenv()
 
 class Config:
     """Base configuration.
-    
-    Nilai konfigurasi TIDAK boleh diisi di sini secara langsung.
-    Semua nilai sensitif (password, kunci rahasia, host, dll.) harus
-    didefinisikan di dalam file .env di root folder backend.
-    Nilai di bawah ini hanyalah FALLBACK (cadangan) jika .env tidak ditemukan.
-    """
-    SECRET_KEY = os.getenv('SECRET_KEY', 'change-me-in-production')
 
-    # Database — nilai aktual diatur di .env
-    _DB_USER     = os.getenv('DB_USERNAME', 'root')
-    _DB_PASSWORD = os.getenv('DB_PASSWORD', 'root')
+    Nilai konfigurasi sensitif harus didefinisikan di environment / file .env.
+    Tidak ada fallback kredensial atau secret default.
+    """
+    SECRET_KEY = os.getenv('SECRET_KEY')
+
+    # Database — wajib diatur di .env untuk non-Testing
+    _DB_USER     = os.getenv('DB_USERNAME')
+    _DB_PASSWORD = os.getenv('DB_PASSWORD')
     _DB_HOST     = os.getenv('DB_HOST', 'localhost')
     _DB_PORT     = os.getenv('DB_PORT', '3306')
-    _DB_NAME     = os.getenv('DB_NAME', 'nama_database')
+    _DB_NAME     = os.getenv('DB_NAME')
 
     SQLALCHEMY_DATABASE_URI = (
         f"mysql+pymysql://{_DB_USER}:{_DB_PASSWORD}"
@@ -28,11 +26,39 @@ class Config:
     )
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    # JWT — nilai aktual diatur di .env
-    JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', 'change-me-in-production')
+    # JWT — wajib diatur di .env untuk non-Testing
+    JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY')
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(
-        minutes=int(os.getenv('JWT_ACCESS_TOKEN_EXPIRES_MINUTES', '480'))
+        minutes=int(os.getenv('JWT_ACCESS_TOKEN_EXPIRES_MINUTES', '120'))
     )
+
+    @classmethod
+    def validate(cls):
+        """Validasi konfigurasi wajib untuk environment non-testing."""
+        if getattr(cls, 'TESTING', False):
+            return
+        for key in ('SECRET_KEY', 'JWT_SECRET_KEY'):
+            val = getattr(cls, key, None)
+            if not val or val == 'change-me-in-production':
+                raise RuntimeError(
+                    f"Konfigurasi wajib '{key}' belum diset atau masih bernilai default tidak aman."
+                )
+        if len(cls.JWT_SECRET_KEY) < 32:
+            raise RuntimeError(
+                "Konfigurasi 'JWT_SECRET_KEY' minimal harus 32 karakter."
+            )
+        for env_name, val in (
+            ('DB_USERNAME', cls._DB_USER),
+            ('DB_NAME', cls._DB_NAME),
+        ):
+            if not val:
+                raise RuntimeError(
+                    f"Konfigurasi database wajib '{env_name}' belum diset di environment."
+                )
+        if cls._DB_PASSWORD is None:
+            raise RuntimeError(
+                "Konfigurasi database wajib 'DB_PASSWORD' belum diset di environment."
+            )
 
     # Uploads
     UPLOAD_FOLDER = os.path.join(
@@ -55,6 +81,10 @@ class Config:
     IZIN_UPLOAD_FOLDER = os.path.join(
         os.path.abspath(os.path.dirname(__file__)),
         os.getenv('IZIN_UPLOAD_FOLDER', os.path.join('private_uploads', 'izin'))
+    )
+    ABSENSI_UPLOAD_FOLDER = os.path.join(
+        os.path.abspath(os.path.dirname(__file__)),
+        os.getenv('ABSENSI_UPLOAD_FOLDER', os.path.join('private_uploads', 'absensi'))
     )
     IZIN_MAX_FILE_BYTES = int(os.getenv('IZIN_MAX_FILE_BYTES', str(5 * 1024 * 1024)))
     IZIN_MAX_DURASI_HARI = int(os.getenv('IZIN_MAX_DURASI_HARI', '14'))

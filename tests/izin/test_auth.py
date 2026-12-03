@@ -35,9 +35,6 @@ def test_pesan_error_login_generik(client):
 
 
 def test_rate_limiting_login(client):
-    # Bersihkan rate limiter key untuk test client
-    login_rate_limiter._attempts.clear()
-
     # Lakukan 5x gagal
     for _ in range(5):
         res = client.post("/api/auth/login", json={"nim": "mhs01", "password": "salah"})

@@ -11,7 +11,8 @@ Business logic:
   6. Simpan record presensi
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from app.utils.waktu import now_jakarta, today_jakarta, JAKARTA_TZ
 
 from config import Config
 from app.repositories.area_absensi_repository import AreaAbsensiRepository
@@ -44,8 +45,37 @@ class MahasiswaPresensiService:
 
         # ── 1. Cek sesi absensi aktif & waktu server ─────────────────────────
         from app.services.sesi_manager import resolve_sesi_info
-        now = datetime.now()
-        tanggal_hari_ini = date.today()
+        # Validasi akurasi GPS
+        max_accuracy = Config.MAX_GPS_ACCURACY_METERS
+        if accuracy is None or accuracy > max_accuracy:
+            return None, {
+                "message": f"Akurasi GPS terlalu rendah ({accuracy:.0f}m). Maksimal {max_accuracy:.0f}m.",
+                "code": "GPS_ACCURACY_LOW",
+                "location_valid": False,
+            }
+
+        now = now_jakarta()
+        tanggal_hari_ini = today_jakarta()
+
+        # Validasi anti-replay client_captured_at (toleransi 2 menit)
+        client_captured_at = parsed.get("client_captured_at")
+        if client_captured_at:
+            try:
+                parsed_dt = datetime.fromisoformat(client_captured_at.replace("Z", "+00:00"))
+                if parsed_dt.tzinfo is not None:
+                    parsed_dt = parsed_dt.astimezone(JAKARTA_TZ).replace(tzinfo=None)
+                if abs((now - parsed_dt).total_seconds()) > 120:
+                    return None, {
+                        "message": "Waktu pengambilan foto tidak sinkron dengan server (toleransi 2 menit).",
+                        "code": "CLIENT_TIME_INVALID",
+                        "location_valid": False,
+                    }
+            except ValueError:
+                return None, {
+                    "message": "Format client_captured_at tidak valid (harus ISO 8601).",
+                    "code": "CLIENT_TIME_INVALID",
+                    "location_valid": False,
+                }
 
         requested_sesi = parsed.get("sesi")
         is_late_submission = False
@@ -167,18 +197,28 @@ class MahasiswaPresensiService:
 
         # ── 3. Resolusi Gedung Mahasiswa & Point-in-Polygon validation ───────
         from app.models.user import User
-        student = User.query.get(user_id)
-        student_gedung_id = None
-        if student and student.kamar_ref:
-            student_gedung_id = student.kamar_ref.gedung_id
+        student = db.session.get(User, user_id)
+        student_gedung_id = student.kamar_ref.gedung_id if (student and student.kamar_ref) else None
+        if not student_gedung_id:
+            return None, {
+                "message": "Kamar atau gedung asrama Anda belum ditentukan. Hubungi fasilitator.",
+                "code": "KAMAR_BELUM_DITENTUKAN",
+                "location_valid": False,
+            }
 
         # Validasi GPS khusus terhadap polygon gedung binaan mahasiswa
         area = AreaAbsensiRepository.find_area_containing_point(
             latitude, longitude, gedung_id=student_gedung_id
         )
-        area_id = area.id if area else None
-        area_nama = area.nama if area else "Di Luar Area Gedung"
-        location_valid = True if area else False
+        if not area:
+            return None, {
+                "message": "Anda berada di luar area absensi gedung asrama.",
+                "code": "OUT_OF_GEOFENCE",
+                "location_valid": False,
+            }
+        area_id = area.id
+        area_nama = area.nama
+        location_valid = True
 
         keterangan_items = []
         if tipe_sesi == "kegiatan":
@@ -249,6 +289,7 @@ class MahasiswaPresensiService:
                 "area_absensi_id": area_id,
                 "keterangan": final_keterangan,
                 "gedung_id": student_gedung_id,
+                "sesi_absensi_id": sesi_kegiatan.id if tipe_sesi == "kegiatan" and sesi_kegiatan else None,
             })
         except Exception:
             # Rollback: hapus foto yang sudah tersimpan
@@ -267,5 +308,5 @@ class MahasiswaPresensiService:
             "location_valid": location_valid,
             "keterangan": final_keterangan,
             "waktu": presensi.waktu.isoformat(),
-            "foto_wajah": foto_path,
+            "foto_url": f"/api/presensi/{presensi.id}/foto" if foto_path else None,
         }, None

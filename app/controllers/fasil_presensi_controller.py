@@ -22,6 +22,7 @@ from app.services.fasil_service import PresensiService
 from app.schemas.fasil_schemas import validate_update_presensi_manual, STATUS_PRESENSI_VALID, TIPE_SESI_VALID
 from app.services.fasil_scope_service import (
     resolve_fasil_building,
+    resolve_fasil_building_ids,
     validate_presensi_in_building,
     validate_student_in_building,
 )
@@ -233,7 +234,7 @@ def get_daftar_verifikasi():
       - Belum absen & waktu belum berakhir: belum_absen
       - Belum absen & waktu berakhir: alfa
     """
-    gedung, err_resp, code = resolve_fasil_building()
+    gedung_ids, err_resp, code = resolve_fasil_building_ids()
     if err_resp:
         return err_resp, code
 
@@ -259,7 +260,7 @@ def get_daftar_verifikasi():
     mahasiswa_query = (
         User.query
         .join(Kamar, User.kamar_id == Kamar.id)
-        .filter(User.role == 'mahasiswa', Kamar.gedung_id == gedung.id)
+        .filter(User.role == 'mahasiswa', Kamar.gedung_id.in_(gedung_ids))
     )
 
     if search:
@@ -493,7 +494,8 @@ def export_rekap():
         lokasi_valid = "Ya" if r.area_absensi_id else "Tidak (Luar Zona)"
         area_str = r.area.nama if r.area else "-"
 
-        writer.writerow([
+        from app.utils.csv_safety import sanitize_csv_cell
+        writer.writerow([sanitize_csv_cell(v) for v in [
             r.nim,
             mhs_nama,
             gedung.nama_gedung,
@@ -507,7 +509,7 @@ def export_rekap():
             str(r.latitude) if r.latitude else "-",
             str(r.longitude) if r.longitude else "-",
             area_str
-        ])
+        ]])
 
     csv_data = output.getvalue()
     safe_gedung = gedung.nama_gedung.replace(" ", "_").lower()

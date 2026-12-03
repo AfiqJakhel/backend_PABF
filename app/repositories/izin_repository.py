@@ -19,7 +19,7 @@ class IzinRepository:
     @staticmethod
     def get_by_id(izin_id: int) -> Optional[Izin]:
         """Mengambil izin berdasarkan ID."""
-        return Izin.query.get(izin_id)
+        return db.session.get(Izin, izin_id)
 
     @staticmethod
     def lock_user_for_update(user_id: int) -> Optional[User]:
@@ -160,7 +160,7 @@ class SesiPresensiRepository:
 
     @staticmethod
     def get_by_id(sesi_id: int) -> Optional[SesiPresensi]:
-        return SesiPresensi.query.get(sesi_id)
+        return db.session.get(SesiPresensi, sesi_id)
 
     @staticmethod
     def get_by_kode(kode: str) -> Optional[SesiPresensi]:

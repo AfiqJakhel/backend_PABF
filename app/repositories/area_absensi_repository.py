@@ -72,6 +72,9 @@ class AreaAbsensiRepository:
 
         Urutan koordinat WKT: POINT(longitude latitude) — sesuai standar GeoJSON.
         """
+        if gedung_id is None:
+            return None
+
         point_wkt = f"POINT({longitude} {latitude})"
 
         if gedung_id is not None:
