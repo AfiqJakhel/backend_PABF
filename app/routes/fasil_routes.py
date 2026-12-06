@@ -1,14 +1,13 @@
 """
-Routes untuk semua endpoint Fasilitator.
+Routes untuk semua endpoint Fasilitator Gedung.
 Semua route diproteksi oleh middleware `fasil_required` yang
-memverifikasi JWT dan memastikan role user adalah 'fasil' atau 'admin'.
+memverifikasi JWT dan memastikan role user adalah 'fasil' (terkunci 1 gedung binaannya).
 
 Prefix Blueprint: /api/fasil
 """
 
 from flask import Blueprint
 from app.middlewares.fasil_middleware import fasil_required
-from app.middlewares.auth_middleware import admin_required
 
 # Import controller functions
 from app.controllers.fasil_sesi_controller import (
@@ -33,7 +32,6 @@ from app.controllers.fasil_izin_controller import (
     get_detail_izin,
     proses_izin,
 )
-from app.controllers.user_controller import import_users_file
 from app.controllers.fasil_mahasiswa_controller import (
     get_gedung_saya,
     get_mahasiswa_fasil,
@@ -174,13 +172,6 @@ fasil_bp.add_url_rule(
     view_func=fasil_required(export_rekap),
     methods=['GET'],
     endpoint='export_rekap'
-)
-
-fasil_bp.add_url_rule(
-    '/users/import',
-    view_func=admin_required(import_users_file),
-    methods=['POST'],
-    endpoint='import_users_file'
 )
 
 

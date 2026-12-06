@@ -19,16 +19,14 @@ class IzinRepository:
     @staticmethod
     def get_by_id(izin_id: int) -> Optional[Izin]:
         """Mengambil izin berdasarkan ID."""
-        return Izin.query.get(izin_id)
+        return db.session.get(Izin, izin_id)
 
     @staticmethod
     def lock_user_for_update(user_id: int) -> Optional[User]:
         """Mengunci record user untuk mencegah race condition / double-submit pengajuan."""
-        try:
-            return User.query.filter_by(id=user_id).with_for_update().first()
-        except Exception:
-            # Fallback untuk backend database yang tidak mendukung with_for_update (misal SQLite in-memory test)
-            return User.query.get(user_id)
+        if db.engine.dialect.name == "sqlite":
+            return db.session.get(User, user_id)
+        return User.query.filter_by(id=user_id).with_for_update().first()
 
     @staticmethod
     def find_overlapping_izin(mahasiswa_id: int, tgl_mulai, tgl_selesai, jenis: str, sesi_id: Optional[int]) -> List[Izin]:
@@ -65,6 +63,8 @@ class IzinRepository:
     @staticmethod
     def get_mahasiswa_izin_list(mahasiswa_id: int, status: Optional[str] = None, page: int = 1, per_page: int = 15):
         """Daftar riwayat izin milik mahasiswa sendiri."""
+        page = max(1, int(page or 1))
+        per_page = min(max(1, int(per_page or 15)), 100)
         q = Izin.query.filter_by(user_id=mahasiswa_id)
         if status:
             q = q.filter_by(status=status)
@@ -74,11 +74,23 @@ class IzinRepository:
     def get_review_list_by_gedung_ids(gedung_ids: Optional[List[int]], status: Optional[str] = None, page: int = 1, per_page: int = 15):
         """
         Daftar izin untuk direview fasilitator (dibatasi gedung) atau admin (semua gedung jika gedung_ids is None).
+        Menggunakan outerjoin Kamar pada mode global admin agar izin mahasiswa yang kamarnya di-set NULL tetap terlihat.
         """
-        q = Izin.query.join(User, Izin.user_id == User.id).join(Kamar, User.kamar_id == Kamar.id)
-
+        page = max(1, int(page or 1))
+        per_page = min(max(1, int(per_page or 15)), 100)
         if gedung_ids is not None:
-            q = q.filter(Kamar.gedung_id.in_(gedung_ids))
+            q = (
+                Izin.query
+                .join(User, Izin.user_id == User.id)
+                .join(Kamar, User.kamar_id == Kamar.id)
+                .filter(Kamar.gedung_id.in_(gedung_ids))
+            )
+        else:
+            q = (
+                Izin.query
+                .join(User, Izin.user_id == User.id)
+                .outerjoin(Kamar, User.kamar_id == Kamar.id)
+            )
 
         if status:
             q = q.filter(Izin.status == status)
@@ -160,7 +172,7 @@ class SesiPresensiRepository:
 
     @staticmethod
     def get_by_id(sesi_id: int) -> Optional[SesiPresensi]:
-        return SesiPresensi.query.get(sesi_id)
+        return db.session.get(SesiPresensi, sesi_id)
 
     @staticmethod
     def get_by_kode(kode: str) -> Optional[SesiPresensi]:

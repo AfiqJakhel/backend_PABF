@@ -4,5 +4,7 @@ venv/
 __pycache__/
 *.pyc
 private_uploads/
-uploads/absensi/
+uploads/*
+!uploads/.gitkeep
+scratch/
 .pytest_cache/

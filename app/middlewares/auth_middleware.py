@@ -2,7 +2,17 @@ from functools import wraps
 
 from flask import jsonify, g
 from flask_jwt_extended import get_jwt, get_jwt_identity, verify_jwt_in_request
+from app.core.extensions import db
 from app.models.user import User
+
+
+def _load_user_from_jwt():
+    raw_id = get_jwt_identity()
+    try:
+        uid = int(raw_id)
+    except (TypeError, ValueError):
+        uid = raw_id
+    return db.session.get(User, uid)
 
 
 def auth_required(fn):
@@ -50,8 +60,7 @@ def role_required(*allowed_roles, verify_db: bool = False):
                 }), 403
 
             if verify_db:
-                user_id = get_jwt_identity()
-                user = User.query.get(user_id)
+                user = _load_user_from_jwt()
                 if not user:
                     return jsonify({
                         "success": False,
@@ -75,5 +84,5 @@ def role_required(*allowed_roles, verify_db: bool = False):
 
 
 def admin_required(fn):
-    """Protect an endpoint for administrator accounts only."""
-    return role_required("admin")(fn)
+    """Protect an endpoint for administrator accounts only (verifikasi langsung ke DB)."""
+    return role_required("admin", verify_db=True)(fn)

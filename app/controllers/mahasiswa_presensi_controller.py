@@ -1,16 +1,30 @@
+import math
 from datetime import date
 from operator import ge, le
 
 from flask import jsonify, request
 from flask_jwt_extended import get_jwt_identity
 
+from app.core.extensions import db
 from app.models.presensi import Presensi
+from app.models.sesi_absensi import SesiAbsensi
 from app.models.user import User
-from app.utils.geofence import is_within_radius
+from app.repositories.area_absensi_repository import AreaAbsensiRepository
 from app.schemas.mahasiswa_schemas import validate_submit_absensi
 from app.services.mahasiswa_presensi_service import MahasiswaPresensiService
-from app.repositories.sesi_absensi_repository import SesiAbsensiRepository
+from app.services.sesi_manager import resolve_sesi_info
+from app.utils.timezone import now_wib_naive, today_wib
 from config import Config
+
+
+def _kegiatan_filter_for_student(student_gedung_id):
+    """Mahasiswa melihat kegiatan gedungnya sendiri + kegiatan global Admin (gedung_id IS NULL)."""
+    if student_gedung_id is not None:
+        return db.or_(
+            SesiAbsensi.gedung_id == student_gedung_id,
+            SesiAbsensi.gedung_id.is_(None),
+        )
+    return SesiAbsensi.gedung_id.is_(None)
 
 
 
@@ -48,16 +62,13 @@ def get_riwayat_presensi():
 
 def get_status_hari_ini():
     user_id = int(get_jwt_identity())
-    items = Presensi.query.filter_by(user_id=user_id, tanggal=date.today()).order_by(Presensi.waktu.asc()).all()
+    items = Presensi.query.filter_by(user_id=user_id, tanggal=today_wib()).order_by(Presensi.waktu.asc()).all()
     return jsonify({"success": True, "message": "Status presensi hari ini berhasil diambil.", "data": [item.to_dict() for item in items]}), 200
-
-
-from app.repositories.area_absensi_repository import AreaAbsensiRepository
 
 
 def validasi_lokasi():
     user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     if not user:
         return jsonify({"success": False, "message": "User tidak ditemukan.", "data": None}), 404
 
@@ -65,13 +76,19 @@ def validasi_lokasi():
     try:
         latitude = float(payload["latitude"])
         longitude = float(payload["longitude"])
+        if not (math.isfinite(latitude) and math.isfinite(longitude)):
+            raise ValueError("Non-finite coordinate")
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            raise ValueError("Out-of-range coordinate")
     except (KeyError, TypeError, ValueError):
-        return jsonify({"success": False, "message": "Latitude dan longitude wajib berupa angka.", "data": None}), 422
+        return jsonify({"success": False, "message": "Latitude dan longitude wajib berupa angka koordinat valid.", "data": None}), 422
 
     accuracy = None
     if "accuracy" in payload and payload["accuracy"] is not None:
         try:
-            accuracy = float(payload["accuracy"])
+            acc_val = float(payload["accuracy"])
+            if math.isfinite(acc_val) and acc_val >= 0:
+                accuracy = acc_val
         except (ValueError, TypeError):
             pass
 
@@ -129,15 +146,15 @@ def submit_absensi():
 
     Validasi backend:
         - User sudah login & role mahasiswa (via middleware)
-        - File foto valid (MIME + ukuran)
-        - Koordinat GPS valid
-        - Akurasi GPS <= MAX_GPS_ACCURACY_METERS
-        - Ada sesi absensi aktif
-        - Belum pernah absen sesi ini hari ini
-        - Koordinat berada di dalam polygon area absensi aktif (ST_Contains)
+        - File foto valid (MIME + magic bytes + ukuran <= 10 MB)
+        - Koordinat GPS valid & finite
+        - Ada sesi absensi aktif (atau susulan terlambat hari ini)
+        - Belum pernah absen sesi ini hari ini (409 jika duplikat)
+        - Koordinat di luar polygon / akurasi GPS > 50m tetap diterima (201) dengan
+          penanda `location_valid=False` untuk verifikasi manual fasilitator.
     """
     user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     if not user:
         return jsonify({"success": False, "message": "User tidak ditemukan.", "data": None}), 404
 
@@ -180,44 +197,32 @@ def get_sesi_hari_ini():
     lengkap dengan jam mulai, jam selesai, status aktif/tidak aktif,
     dan status apakah mahasiswa yang sedang login sudah melakukan presensi.
     """
-    from datetime import datetime
     user_id = int(get_jwt_identity())
-    tanggal_hari_ini = date.today()
-    now = datetime.now()
+    tanggal_hari_ini = today_wib()
+    now = now_wib_naive()
 
-    from app.services.sesi_manager import resolve_sesi_info
-    from app.models.presensi import Presensi
-
-    # Ambil seluruh record presensi mahasiswa untuk hari ini
     today_records = Presensi.query.filter_by(user_id=user_id, tanggal=tanggal_hari_ini).all()
     record_map = {r.sesi: r for r in today_records}
 
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     student_gedung_id = None
     student_gedung_nama = None
-    fasil_id = None
     if user and user.kamar_ref and user.kamar_ref.gedung:
         student_gedung_id = user.kamar_ref.gedung_id
         student_gedung_nama = user.kamar_ref.gedung.nama_gedung
-        fasil_id = user.kamar_ref.gedung.user_id
 
-    from app.models.sesi_absensi import SesiAbsensi
     sesi_keys = ["subuh", "malam", "kegiatan"]
     result_list = []
 
     for key in sesi_keys:
         if key == "kegiatan":
-            # Cari sesi kegiatan yang dijadwalkan oleh Fasilitator gedung mahasiswa hari ini
-            query = SesiAbsensi.query.filter(
-                SesiAbsensi.tipe_sesi == 'kegiatan',
-                SesiAbsensi.tanggal == tanggal_hari_ini
+            kegiatan_record = MahasiswaPresensiService.resolve_kegiatan_hari_ini(
+                student_gedung_id, tanggal_hari_ini, now
             )
-            if fasil_id:
-                query = query.filter(SesiAbsensi.dibuat_oleh == fasil_id)
-
-            kegiatan_record = query.order_by(SesiAbsensi.created_at.desc()).first()
 
             if kegiatan_record:
+                is_global = kegiatan_record.gedung_id is None
+                lokasi_label = "Seluruh Asrama UNAND" if is_global else (student_gedung_nama or "gedung Anda")
                 waktu_mulai = kegiatan_record.waktu_mulai
                 waktu_selesai = kegiatan_record.waktu_selesai
                 is_forced_closed = (kegiatan_record.status == 'ditutup')
@@ -227,8 +232,8 @@ def get_sesi_hari_ini():
                 if is_forced_closed:
                     is_aktif = False
                     status_sesi = "tidak_aktif"
-                    pesan_status = "Kegiatan telah ditutup oleh Fasilitator gedung."
-                elif now < waktu_mulai:
+                    pesan_status = "Kegiatan telah ditutup oleh pengelola asrama."
+                elif waktu_mulai and now < waktu_mulai:
                     is_aktif = False
                     status_sesi = "tidak_aktif"
                     pesan_status = f"Kegiatan belum dimulai. Dibuka pukul {jam_mulai_str} WIB."
@@ -239,7 +244,7 @@ def get_sesi_hari_ini():
                 else:
                     is_aktif = True
                     status_sesi = "aktif"
-                    pesan_status = f"Kegiatan sedang aktif berlangsung di {student_gedung_nama or 'gedung Anda'}."
+                    pesan_status = f"Kegiatan sedang aktif berlangsung ({lokasi_label})."
 
                 info = {
                     "tipe_sesi": "kegiatan",
@@ -253,12 +258,13 @@ def get_sesi_hari_ini():
                     "status_sesi": status_sesi,
                     "pesan_status": pesan_status,
                     "keterangan": kegiatan_record.keterangan,
-                    "gedung_nama": student_gedung_nama,
+                    "gedung_nama": lokasi_label,
+                    "cakupan": "global" if is_global else "gedung",
                 }
             else:
                 info = {
                     "tipe_sesi": "kegiatan",
-                    "nama_sesi": "Kegiatan Gedung",
+                    "nama_sesi": "Kegiatan Asrama",
                     "tanggal": tanggal_hari_ini.isoformat(),
                     "waktu_mulai": None,
                     "waktu_selesai": None,
@@ -266,12 +272,13 @@ def get_sesi_hari_ini():
                     "jam_selesai": "-",
                     "is_aktif": False,
                     "status_sesi": "tidak_aktif",
-                    "pesan_status": f"Tidak ada kegiatan yang dijadwalkan oleh Fasilitator di {student_gedung_nama or 'gedung Anda'} hari ini.",
+                    "pesan_status": "Tidak ada kegiatan yang dijadwalkan hari ini.",
                     "keterangan": None,
                     "gedung_nama": student_gedung_nama,
+                    "cakupan": "gedung",
                 }
         else:
-            info = resolve_sesi_info(key, target_date=tanggal_hari_ini, current_time=now)
+            info = resolve_sesi_info(key, target_date=tanggal_hari_ini, current_time=now, gedung_id=student_gedung_id)
 
         presensi = record_map.get(key)
         sudah_absen = presensi is not None
@@ -289,6 +296,7 @@ def get_sesi_hari_ini():
             "pesan_status": info["pesan_status"],
             "keterangan": info.get("keterangan"),
             "gedung_nama": info.get("gedung_nama"),
+            "cakupan": info.get("cakupan"),
             "sudah_absen": sudah_absen,
             "presensi_info": {
                 "id": presensi.id,
@@ -313,36 +321,24 @@ def get_sesi_hari_ini():
 
 
 def get_sesi_aktif():
-    """
-    GET /api/mahasiswa/presensi/sesi-aktif
-    Mendapatkan daftar sesi absensi yang sedang aktif untuk mahasiswa.
-    """
-    from datetime import datetime
+    """GET /api/mahasiswa/presensi/sesi-aktif"""
     user_id = int(get_jwt_identity())
-    tanggal_hari_ini = date.today()
-    now = datetime.now()
-    from app.services.sesi_manager import resolve_sesi_info
-    from app.models.sesi_absensi import SesiAbsensi
+    tanggal_hari_ini = today_wib()
+    now = now_wib_naive()
 
-    user = User.query.get(user_id)
-    fasil_id = None
-    if user and user.kamar_ref and user.kamar_ref.gedung:
-        fasil_id = user.kamar_ref.gedung.user_id
+    user = db.session.get(User, user_id)
+    student_gedung_id = user.kamar_ref.gedung_id if (user and user.kamar_ref) else None
 
     aktif_list = []
     for key in ["subuh", "malam", "kegiatan"]:
         if key == "kegiatan":
-            query = SesiAbsensi.query.filter(
-                SesiAbsensi.tipe_sesi == 'kegiatan',
-                SesiAbsensi.tanggal == tanggal_hari_ini
+            kegiatan_record = MahasiswaPresensiService.resolve_kegiatan_hari_ini(
+                student_gedung_id, tanggal_hari_ini, now
             )
-            if fasil_id:
-                query = query.filter(SesiAbsensi.dibuat_oleh == fasil_id)
-            kegiatan_record = query.order_by(SesiAbsensi.created_at.desc()).first()
             if kegiatan_record and kegiatan_record.is_aktif:
                 aktif_list.append(kegiatan_record.to_dict())
         else:
-            info = resolve_sesi_info(key, target_date=tanggal_hari_ini, current_time=now)
+            info = resolve_sesi_info(key, target_date=tanggal_hari_ini, current_time=now, gedung_id=student_gedung_id)
             if info["is_aktif"]:
                 aktif_list.append(info)
 
@@ -354,38 +350,32 @@ def get_sesi_aktif():
 
 
 def get_kegiatan_terjadwal():
-    """
-    GET /api/mahasiswa/presensi/kegiatan
-    Mengambil daftar kegiatan asrama yang dijadwalkan oleh Fasilitator untuk gedung mahasiswa.
-    """
-    from datetime import datetime
+    """GET /api/mahasiswa/presensi/kegiatan"""
     user_id = int(get_jwt_identity())
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     if not user:
         return jsonify({"success": False, "message": "User tidak ditemukan.", "data": None}), 404
 
+    student_gedung_id = None
     student_gedung_nama = None
-    fasil_id = None
     if user.kamar_ref and user.kamar_ref.gedung:
+        student_gedung_id = user.kamar_ref.gedung_id
         student_gedung_nama = user.kamar_ref.gedung.nama_gedung
-        fasil_id = user.kamar_ref.gedung.user_id
 
-    from app.models.sesi_absensi import SesiAbsensi
-    from app.models.presensi import Presensi
+    kegiatan_records = (
+        SesiAbsensi.query.filter(
+            SesiAbsensi.tipe_sesi == 'kegiatan',
+            _kegiatan_filter_for_student(student_gedung_id),
+        )
+        .order_by(SesiAbsensi.tanggal.desc(), SesiAbsensi.waktu_mulai.desc())
+        .limit(20)
+        .all()
+    )
 
-    # Ambil kegiatan asrama yang dibuat oleh fasilitator gedung (atau semua kegiatan jika belum ditugaskan gedung)
-    query = SesiAbsensi.query.filter(SesiAbsensi.tipe_sesi == 'kegiatan')
-    if fasil_id:
-        query = query.filter(SesiAbsensi.dibuat_oleh == fasil_id)
-
-    # Ambil kegiatan (urutkan tanggal terbaru / mendatang)
-    kegiatan_records = query.order_by(SesiAbsensi.tanggal.desc(), SesiAbsensi.waktu_mulai.desc()).limit(20).all()
-
-    # Ambil catatan presensi kegiatan yang sudah dilakukan mahasiswa
     presensi_kegiatan = Presensi.query.filter_by(user_id=user_id, sesi='kegiatan').all()
     presensi_date_map = {p.tanggal: p for p in presensi_kegiatan}
 
-    now = datetime.now()
+    now = now_wib_naive()
     items = []
     for k in kegiatan_records:
         k_waktu_mulai = k.waktu_mulai
@@ -425,18 +415,32 @@ def get_kegiatan_terjadwal():
             status = "selesai"
             status_label = "SELESAI"
 
+        is_global = k.gedung_id is None
+        lokasi_kegiatan = (
+            "Seluruh Asrama UNAND"
+            if is_global
+            else (k.gedung.nama_gedung if k.gedung else student_gedung_nama or "Asrama UNAND")
+        )
+        penyelenggara = (
+            "Administrator Asrama"
+            if (is_global or (k.fasilitator and k.fasilitator.role == "admin"))
+            else (k.fasilitator.nama if k.fasilitator else "Fasilitator Asrama")
+        )
+
         items.append({
             "id": k.id,
             "nama_kegiatan": k.nama_sesi,
+            "cakupan": "global" if is_global else "gedung",
+            "gedung_id": k.gedung_id,
             "tanggal": k.tanggal.isoformat() if k.tanggal else None,
             "waktu_mulai": k_waktu_mulai.isoformat() if k_waktu_mulai else None,
             "waktu_selesai": k_waktu_selesai.isoformat() if k_waktu_selesai else None,
             "jam_formatted": jam_formatted,
             "jam_mulai": jam_mulai_str,
             "jam_selesai": jam_selesai_str,
-            "lokasi": student_gedung_nama or "Asrama UNAND",
+            "lokasi": lokasi_kegiatan,
             "keterangan": k.keterangan or "-",
-            "nama_fasilitator": k.fasilitator.nama if k.fasilitator else "Fasilitator Asrama",
+            "nama_fasilitator": penyelenggara,
             "status": status,
             "status_label": status_label,
             "is_aktif": is_currently_active,
@@ -453,4 +457,4 @@ def get_kegiatan_terjadwal():
             "items": items
         }
     }), 200
-
+

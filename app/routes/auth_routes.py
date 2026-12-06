@@ -13,7 +13,10 @@ _DUMMY_HASH = generate_password_hash("dummy_constant_password_12345")
 @auth_bp.route('/login', methods=['POST'])
 def login():
     """Endpoint untuk autentikasi pengguna (Mahasiswa, Fasilitator, Admin)."""
-    client_ip = request.headers.get('X-Forwarded-For', request.remote_addr or '127.0.0.1').split(',')[0].strip()
+    if current_app.config.get('TRUST_PROXY', False):
+        client_ip = request.headers.get('X-Forwarded-For', request.remote_addr or '127.0.0.1').split(',')[0].strip()
+    else:
+        client_ip = request.remote_addr or '127.0.0.1'
 
     data = request.get_json(silent=True)
     if not data:
@@ -91,7 +94,12 @@ def login():
 def me():
     """Mendapatkan profil pengguna yang sedang login berdasarkan JWT Token."""
     user_id = get_jwt_identity()
-    user = User.query.get(user_id)
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        uid = user_id
+    from app.core.extensions import db
+    user = db.session.get(User, uid)
 
     if not user:
         return jsonify({

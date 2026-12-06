@@ -1,16 +1,14 @@
-﻿"""
-Helper untuk menyimpan dan mengelola file upload (foto absensi).
-Mengikuti pattern util yang sudah ada (geofence.py, polygon.py).
+"""
+Helper untuk validasi (magic bytes), penyimpanan, dan penghapusan foto absensi.
 
 Struktur folder penyimpanan:
-    uploads/absensi/{user_id}/absensi_{user_id}_{YYYYMMDD}_{HHMMSS}_{uuid8}.jpg
+    uploads/absensi/{user_id}/absensi_{user_id}_{YYYYMMDD}_{HHMMSS}_{uuid8}.{ext}
 """
 
 import os
 import uuid
-from datetime import datetime
-
 from flask import current_app
+from app.utils.timezone import now_wib_naive
 
 ALLOWED_CONTENT_TYPES = {
     "image/jpeg",
@@ -18,89 +16,115 @@ ALLOWED_CONTENT_TYPES = {
     "image/png",
     "image/webp",
 }
+MIME_TO_EXT = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
-def validate_image_file(file) -> tuple[bool, str | None]:
+def detect_image_mime_from_magic_bytes(header: bytes) -> str | None:
+    """Deteksi tipe gambar asli berdasarkan signature biner (magic bytes)."""
+    if len(header) >= 3 and header[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if len(header) >= 8 and header[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def validate_image_file(file) -> tuple[bool, str | None, str | None]:
     """
     Validasi file foto:
-    - Content-Type harus termasuk daftar yang diizinkan
-    - Ukuran file tidak boleh melebihi batas
+    - Wajib ada dan tidak kosong
+    - Ukuran file <= MAX_FILE_SIZE_BYTES (10 MB)
+    - Content-Type header termasuk daftar yang diizinkan
+    - Magic bytes cocok dengan JPEG, PNG, atau WebP (mencegah MIME spoofing)
 
     Returns:
-        (is_valid: bool, error_message: str | None)
+        (is_valid, error_message, detected_mime)
     """
     if not file or not file.filename:
-        return False, "File foto wajib diunggah."
+        return False, "File foto wajib diunggah.", None
 
     content_type = (file.content_type or "").lower().split(";")[0].strip()
     if content_type not in ALLOWED_CONTENT_TYPES:
         return False, (
             f"Format foto tidak didukung: '{content_type}'. "
             "Gunakan JPEG, PNG, atau WebP."
-        )
+        ), None
 
-    # Baca ukuran file tanpa menyimpan ke memori sepenuhnya
-    file.seek(0, 2)  # Seek ke akhir
+    file.seek(0, 2)
     size = file.tell()
-    file.seek(0)     # Kembalikan ke awal
-
-    if size > MAX_FILE_SIZE_BYTES:
-        mb = MAX_FILE_SIZE_BYTES // (1024 * 1024)
-        return False, f"Ukuran foto melebihi batas maksimal {mb} MB."
+    file.seek(0)
 
     if size == 0:
-        return False, "File foto tidak boleh kosong."
+        return False, "File foto tidak boleh kosong.", None
+    if size > MAX_FILE_SIZE_BYTES:
+        mb = MAX_FILE_SIZE_BYTES // (1024 * 1024)
+        return False, f"Ukuran foto melebihi batas maksimal {mb} MB.", None
 
-    return True, None
+    header = file.read(16)
+    file.seek(0)
+    detected_mime = detect_image_mime_from_magic_bytes(header)
+    if not detected_mime:
+        return False, "Isi berkas foto tidak valid atau korup. Unggah gambar JPEG, PNG, atau WebP asli.", None
+
+    normalized_ct = "image/jpeg" if content_type == "image/jpg" else content_type
+    if detected_mime != normalized_ct:
+        return False, (
+            f"Signature berkas ({detected_mime}) tidak sesuai dengan Content-Type ({content_type})."
+        ), None
+
+    return True, None, detected_mime
 
 
-def save_absensi_photo(file, user_id: int) -> str:
+def save_absensi_photo(file, user_id: int, detected_mime: str | None = None) -> str:
     """
-    Simpan foto absensi ke direktori upload.
-
-    Args:
-        file: Werkzeug FileStorage object
-        user_id: ID user untuk organisasi folder
-
-    Returns:
-        Path relatif dari UPLOAD_FOLDER, contoh:
-        "absensi/1/absensi_1_20261005_213000_a1b2c3d4.jpg"
-
-    Raises:
-        OSError: Jika direktori tidak dapat dibuat atau file tidak dapat ditulis.
+    Simpan foto absensi ke direktori upload dengan ekstensi sesuai MIME asli.
+    Mengembalikan path relatif dari UPLOAD_FOLDER.
     """
-    upload_root = current_app.config["UPLOAD_FOLDER"]
-    user_folder = os.path.join(upload_root, "absensi", str(user_id))
+    if detected_mime is None:
+        is_valid, err_msg, detected_mime = validate_image_file(file)
+        if not is_valid:
+            raise ValueError(err_msg or "File foto tidak valid.")
+
+    ext = MIME_TO_EXT.get(detected_mime, ".jpg")
+    upload_root = os.path.realpath(current_app.config["UPLOAD_FOLDER"])
+    user_folder = os.path.join(upload_root, "absensi", str(int(user_id)))
     os.makedirs(user_folder, exist_ok=True)
 
-    now = datetime.utcnow()
+    now = now_wib_naive()
     date_str = now.strftime("%Y%m%d")
     time_str = now.strftime("%H%M%S")
     unique_id = uuid.uuid4().hex[:8]
-    filename = f"absensi_{user_id}_{date_str}_{time_str}_{unique_id}.jpg"
+    filename = f"absensi_{int(user_id)}_{date_str}_{time_str}_{unique_id}{ext}"
 
-    abs_path = os.path.join(user_folder, filename)
+    abs_path = os.path.realpath(os.path.join(user_folder, filename))
+    if not abs_path.startswith(upload_root + os.sep):
+        raise ValueError("Path penyimpanan foto tidak valid.")
+
+    file.seek(0)
     file.save(abs_path)
 
-    # Return path relatif terhadap UPLOAD_FOLDER
-    return os.path.join("absensi", str(user_id), filename).replace("\\", "/")
+    return os.path.join("absensi", str(int(user_id)), filename).replace("\\", "/")
 
 
 def delete_file(relative_path: str) -> None:
     """
-    Hapus file dari storage. Dipanggil jika terjadi error setelah file disimpan.
+    Hapus file dari storage dengan proteksi path traversal (realpath).
     Tidak melempar exception jika file tidak ditemukan.
-
-    Args:
-        relative_path: Path relatif dari UPLOAD_FOLDER
     """
     if not relative_path:
         return
     try:
-        upload_root = current_app.config["UPLOAD_FOLDER"]
-        abs_path = os.path.join(upload_root, relative_path)
+        upload_root = os.path.realpath(current_app.config["UPLOAD_FOLDER"])
+        abs_path = os.path.realpath(os.path.join(upload_root, relative_path))
+        if not abs_path.startswith(upload_root + os.sep):
+            return
         if os.path.isfile(abs_path):
             os.remove(abs_path)
     except Exception:
-        pass  # Jangan gagalkan proses utama karena error cleanup
+        pass

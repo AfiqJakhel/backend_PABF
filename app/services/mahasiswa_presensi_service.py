@@ -1,88 +1,128 @@
 """
 Service Layer untuk absensi self-service mahasiswa.
 Business logic:
-  1. Catat akurasi GPS
-  2. Cek sesi absensi aktif
-  3. Cek duplikat absensi
-  4. Point-in-Polygon validation via MySQL ST_Contains:
-     - Jika berada di dalam area: dicatat dengan area_absensi_id dan location_valid = True
-     - Jika berada di luar area (jarak jauh): tetap dicatat dan disimpan berhasil (area_absensi_id = None, location_valid = False, keterangan = 'Di luar area absensi')
-  5. Simpan foto
-  6. Simpan record presensi
+  1. Cek sesi absensi aktif (WIB) — ter-scope ke gedung mahasiswa + kegiatan global admin
+  2. Cek duplikat absensi (plus tangani IntegrityError race condition sebagai DUPLICATE_ATTENDANCE)
+  3. Point-in-Polygon validation via Spatial ST_Contains (termasuk area global admin):
+     - Di dalam area: area_absensi_id terisi, location_valid = True
+     - Di luar area / akurasi GPS > 50m: tetap diterima (HTTP 201) dengan location_valid = False
+       dan keterangan penanda untuk verifikasi manual fasilitator (sesuai keputusan desain)
+  4. Simpan foto selfie (sudah tervalidasi magic bytes)
+  5. Simpan record presensi (dengan rollback hapus foto bila gagal)
 """
 
-from datetime import date, datetime
-
+from sqlalchemy.exc import IntegrityError
 from config import Config
+from app.core.extensions import db
+from app.models.sesi_absensi import SesiAbsensi
+from app.models.user import User
 from app.repositories.area_absensi_repository import AreaAbsensiRepository
 from app.repositories.mahasiswa_presensi_repository import MahasiswaPresensiRepository
-from app.repositories.sesi_absensi_repository import SesiAbsensiRepository
-from app.utils.file_storage import save_absensi_photo, delete_file
+from app.services.sesi_manager import resolve_sesi_info
+from app.utils.file_storage import delete_file, save_absensi_photo
+from app.utils.timezone import now_wib_naive, today_wib
 
 
 class MahasiswaPresensiService:
     """Business logic untuk submit absensi mahasiswa (selfie + GPS)."""
 
     @staticmethod
+    def _kegiatan_scope_filter(student_gedung_id: int | None):
+        if student_gedung_id is not None:
+            return db.or_(
+                SesiAbsensi.gedung_id == student_gedung_id,
+                SesiAbsensi.gedung_id.is_(None),
+            )
+        return SesiAbsensi.gedung_id.is_(None)
+
+    @staticmethod
+    def resolve_kegiatan_hari_ini(student_gedung_id: int | None, tanggal_hari_ini, now):
+        """
+        Memilih jadwal kegiatan hari ini untuk mahasiswa (gabungan kegiatan gedungnya +
+        kegiatan global Admin `gedung_id IS NULL`).
+        Prioritas:
+          1. Kegiatan yang sedang aktif berlangsung sekarang (terbaru dulu)
+          2. Kegiatan hari ini yang akan datang (terdekat dulu)
+          3. Fallback kegiatan yang sudah berakhir / ditutup hari ini
+        Sehingga kegiatan global Admin yang aktif tidak pernah tertutup oleh kegiatan gedung yang ditutup.
+        """
+        candidates = (
+            SesiAbsensi.query.filter(
+                SesiAbsensi.tipe_sesi == "kegiatan",
+                SesiAbsensi.tanggal == tanggal_hari_ini,
+                MahasiswaPresensiService._kegiatan_scope_filter(student_gedung_id),
+            )
+            .order_by(SesiAbsensi.created_at.desc())
+            .all()
+        )
+        if not candidates:
+            return None
+
+        active_now = []
+        upcoming = []
+        others = []
+        for k in candidates:
+            if k.status == "aktif" and k.waktu_mulai:
+                if k.waktu_mulai <= now and (k.waktu_selesai is None or now <= k.waktu_selesai):
+                    active_now.append(k)
+                    continue
+                if now < k.waktu_mulai:
+                    upcoming.append(k)
+                    continue
+            others.append(k)
+
+        if active_now:
+            return active_now[0]
+        if upcoming:
+            upcoming.sort(key=lambda item: item.waktu_mulai)
+            return upcoming[0]
+        return others[0]
+
+    @staticmethod
     def submit_absensi(user_id: int, nim: str, parsed: dict) -> tuple:
         """
         Proses submit absensi mahasiswa.
-
-        Args:
-            user_id : ID user dari JWT
-            nim     : NIM mahasiswa
-            parsed  : dict dari validate_submit_absensi(), berisi:
-                      foto, latitude, longitude, accuracy, keterangan
-
-        Returns:
-            (result_dict, error_dict)  — error_dict adalah None jika sukses.
+        Returns: (result_dict, error_dict) — error_dict adalah None jika sukses.
         """
         latitude = parsed["latitude"]
         longitude = parsed["longitude"]
         accuracy = parsed.get("accuracy")
         user_keterangan = parsed.get("keterangan")
 
-        # ── 1. Cek sesi absensi aktif & waktu server ─────────────────────────
-        from app.services.sesi_manager import resolve_sesi_info
-        now = datetime.now()
-        tanggal_hari_ini = date.today()
+        now = now_wib_naive()
+        tanggal_hari_ini = today_wib()
+
+        student = db.session.get(User, user_id)
+        student_gedung_id = None
+        student_gedung_nama = "gedung Anda"
+        if student and student.kamar_ref and student.kamar_ref.gedung:
+            student_gedung_id = student.kamar_ref.gedung_id
+            student_gedung_nama = student.kamar_ref.gedung.nama_gedung
 
         requested_sesi = parsed.get("sesi")
         is_late_submission = False
 
+        # ── 1. Cek sesi absensi aktif & waktu server (WIB) ───────────────────
         if requested_sesi == "kegiatan":
-            from app.models.user import User
-            from app.models.sesi_absensi import SesiAbsensi
-            student = User.query.get(user_id)
-            fasil_id = None
-            student_gedung_nama = "gedung Anda"
-            if student and student.kamar_ref and student.kamar_ref.gedung:
-                fasil_id = student.kamar_ref.gedung.user_id
-                student_gedung_nama = student.kamar_ref.gedung.nama_gedung
-
-            sesi_kegiatan = None
-            if fasil_id:
-                sesi_kegiatan = SesiAbsensi.query.filter(
-                    SesiAbsensi.tipe_sesi == 'kegiatan',
-                    SesiAbsensi.tanggal == tanggal_hari_ini,
-                    SesiAbsensi.dibuat_oleh == fasil_id
-                ).order_by(SesiAbsensi.created_at.desc()).first()
+            sesi_kegiatan = MahasiswaPresensiService.resolve_kegiatan_hari_ini(
+                student_gedung_id, tanggal_hari_ini, now
+            )
 
             if not sesi_kegiatan:
                 return None, {
-                    "message": f"Tidak dapat mengambil presensi. Tidak ada kegiatan yang dijadwalkan oleh Fasilitator di {student_gedung_nama} hari ini.",
+                    "message": "Tidak dapat mengambil presensi. Tidak ada kegiatan yang dijadwalkan hari ini.",
                     "code": "NO_ACTIVE_SESSION",
                     "location_valid": False,
                 }
 
             if sesi_kegiatan.status == 'ditutup':
                 return None, {
-                    "message": f"Kegiatan '{sesi_kegiatan.nama_sesi}' telah ditutup oleh Fasilitator.",
+                    "message": f"Kegiatan '{sesi_kegiatan.nama_sesi}' telah ditutup oleh pengelola.",
                     "code": "SESSION_CLOSED",
                     "location_valid": False,
                 }
 
-            if now < sesi_kegiatan.waktu_mulai:
+            if sesi_kegiatan.waktu_mulai and now < sesi_kegiatan.waktu_mulai:
                 jam_mulai_str = sesi_kegiatan.waktu_mulai.strftime("%H:%M")
                 return None, {
                     "message": f"Kegiatan '{sesi_kegiatan.nama_sesi}' belum dimulai. Presensi dibuka pukul {jam_mulai_str} WIB.",
@@ -107,9 +147,13 @@ class MahasiswaPresensiService:
                 "is_aktif": True,
             }
         elif requested_sesi:
-            sesi_info = resolve_sesi_info(requested_sesi, target_date=tanggal_hari_ini, current_time=now)
+            sesi_info = resolve_sesi_info(
+                requested_sesi,
+                target_date=tanggal_hari_ini,
+                current_time=now,
+                gedung_id=student_gedung_id,
+            )
             if not sesi_info["is_aktif"]:
-                # Jika sesi telah lewat batas waktu pada hari ini, izinkan presensi susulan dengan status terlambat
                 if sesi_info.get("is_ended") and not sesi_info.get("is_forced_closed"):
                     is_late_submission = True
                 else:
@@ -123,9 +167,8 @@ class MahasiswaPresensiService:
                     }
             tipe_sesi = requested_sesi
         else:
-            # Fallback jika client tidak mengirim field sesi: cari sesi yang aktif atau sesi lewat batas hari ini
-            subuh_info = resolve_sesi_info("subuh", target_date=tanggal_hari_ini, current_time=now)
-            malam_info = resolve_sesi_info("malam", target_date=tanggal_hari_ini, current_time=now)
+            subuh_info = resolve_sesi_info("subuh", target_date=tanggal_hari_ini, current_time=now, gedung_id=student_gedung_id)
+            malam_info = resolve_sesi_info("malam", target_date=tanggal_hari_ini, current_time=now, gedung_id=student_gedung_id)
             if subuh_info["is_aktif"]:
                 sesi_info = subuh_info
                 tipe_sesi = "subuh"
@@ -165,20 +208,13 @@ class MahasiswaPresensiService:
                 "location_valid": True,
             }
 
-        # ── 3. Resolusi Gedung Mahasiswa & Point-in-Polygon validation ───────
-        from app.models.user import User
-        student = User.query.get(user_id)
-        student_gedung_id = None
-        if student and student.kamar_ref:
-            student_gedung_id = student.kamar_ref.gedung_id
-
-        # Validasi GPS khusus terhadap polygon gedung binaan mahasiswa
+        # ── 3. Point-in-Polygon validation (flagging, tidak menolak di luar area) ──
         area = AreaAbsensiRepository.find_area_containing_point(
             latitude, longitude, gedung_id=student_gedung_id
         )
         area_id = area.id if area else None
         area_nama = area.nama if area else "Di Luar Area Gedung"
-        location_valid = True if area else False
+        location_valid = area is not None
 
         keterangan_items = []
         if tipe_sesi == "kegiatan":
@@ -200,12 +236,11 @@ class MahasiswaPresensiService:
         if accuracy is not None and accuracy > max_accuracy:
             keterangan_items.append(f"Akurasi GPS +/- {accuracy:.0f}m")
 
-        final_keterangan = " | ".join(keterangan_items) if keterangan_items else None
-
-        # ── 4. Simpan foto ──────────────────────────────────────────────────
-        foto_path = None
+        # ── 4. Simpan foto selfie ────────────────────────────────────────────
         try:
-            foto_path = save_absensi_photo(parsed["foto"], user_id)
+            foto_path = save_absensi_photo(
+                parsed["foto"], user_id, detected_mime=parsed.get("foto_mime")
+            )
         except Exception:
             return None, {
                 "message": "Gagal menyimpan foto absensi. Coba lagi.",
@@ -213,27 +248,29 @@ class MahasiswaPresensiService:
                 "location_valid": location_valid,
             }
 
-        # ── 5. Tentukan status absensi ───────────────────────────────────────
-        now = datetime.now()
+        # ── 5. Tentukan status absensi (WIB) ─────────────────────────────────
+        now = now_wib_naive()
         status = "hadir"
         waktu_mulai_dt = sesi_info.get("waktu_mulai_dt")
         waktu_selesai_dt = sesi_info.get("waktu_selesai_dt")
 
-        # Jika sesi lewat batas waktu selesai atau lewat toleransi 15 menit (untuk sesi harian wajib), tandai terlambat
-        is_past_deadline = is_late_submission or (waktu_selesai_dt and now > waktu_selesai_dt)
+        is_past_deadline = is_late_submission or (waktu_selesai_dt is not None and now > waktu_selesai_dt)
         is_past_start_tolerance = (
             tipe_sesi != "kegiatan"
-            and waktu_mulai_dt
+            and waktu_mulai_dt is not None
             and (now - waktu_mulai_dt).total_seconds() > 15 * 60
         )
 
-        if is_past_deadline or is_past_start_tolerance:
+        if is_past_deadline:
             status = "terlambat"
-            if not any("terlambat" in k.lower() for k in keterangan_items):
-                keterangan_items.append("Presensi terlambat (melewati batas sesi)")
-                final_keterangan = " | ".join(keterangan_items)
+            keterangan_items.append("Presensi susulan (melewati batas akhir sesi)")
+        elif is_past_start_tolerance:
+            status = "terlambat"
+            keterangan_items.append("Presensi terlambat (melewati toleransi 15 menit awal sesi)")
 
-        # ── 6. Simpan record presensi ────────────────────────────────────────
+        final_keterangan = " | ".join(keterangan_items) if keterangan_items else None
+
+        # ── 6. Simpan record presensi (handle concurrent duplicate cleanly) ──
         try:
             presensi = MahasiswaPresensiRepository.create_from_selfie({
                 "user_id": user_id,
@@ -250,8 +287,19 @@ class MahasiswaPresensiService:
                 "keterangan": final_keterangan,
                 "gedung_id": student_gedung_id,
             })
+        except IntegrityError:
+            db.session.rollback()
+            delete_file(foto_path)
+            return None, {
+                "message": (
+                    f"Anda sudah melakukan absensi untuk sesi '{tipe_sesi.capitalize()}' "
+                    f"pada tanggal {tanggal_hari_ini.isoformat()}."
+                ),
+                "code": "DUPLICATE_ATTENDANCE",
+                "location_valid": location_valid,
+            }
         except Exception:
-            # Rollback: hapus foto yang sudah tersimpan
+            db.session.rollback()
             delete_file(foto_path)
             return None, {
                 "message": "Gagal menyimpan data absensi. Coba lagi.",

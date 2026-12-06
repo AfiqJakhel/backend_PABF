@@ -34,6 +34,13 @@ class Config:
         minutes=int(os.getenv('JWT_ACCESS_TOKEN_EXPIRES_MINUTES', '480'))
     )
 
+    # CORS — pisahkan dengan koma di .env (contoh: http://localhost:3000,http://127.0.0.1:3000)
+    _CORS_RAW = os.getenv('CORS_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000')
+    CORS_ORIGINS = [o.strip() for o in _CORS_RAW.split(',') if o.strip()] if _CORS_RAW != '*' else '*'
+
+    # Apakah aplikasi berjalan di belakang reverse proxy tepercaya (untuk membaca X-Forwarded-For)
+    TRUST_PROXY = os.getenv('TRUST_PROXY', 'False').lower() in ('true', '1', 'yes')
+
     # Uploads
     UPLOAD_FOLDER = os.path.join(
         os.path.abspath(os.path.dirname(__file__)),
@@ -45,13 +52,14 @@ class Config:
     GEOFENCE_CENTER_LONGITUDE = float(os.getenv('GEOFENCE_CENTER_LONGITUDE', '100.4583'))
     GEOFENCE_RADIUS_METERS = float(os.getenv('GEOFENCE_RADIUS_METERS', '250'))
 
-    # Batas maksimal akurasi GPS (meter).
-    # Jika accuracy > nilai ini, absensi ditolak.
+    # Batas maksimal akurasi GPS ideal (meter).
+    # Jika accuracy > nilai ini atau di luar poligon, presensi tetap diterima (HTTP 201)
+    # dengan penanda location_valid=False / catatan keterangan untuk verifikasi manual fasilitator.
     MAX_GPS_ACCURACY_METERS = float(os.getenv('MAX_GPS_ACCURACY_METERS', '50'))
 
     # ─── Perizinan ──────────────────────────────────────────────────────────
-    # Dokumen izin disimpan di folder PRIVAT (bukan di bawah UPLOAD_FOLDER yang
-    # disajikan publik lewat /uploads). Hanya bisa diakses via endpoint ber-JWT.
+    # Dokumen izin disimpan di folder PRIVAT dan hanya bisa diakses via endpoint ber-JWT.
+    # Foto absensi pada UPLOAD_FOLDER juga dilindungi otorisasi JWT + batas gedung.
     IZIN_UPLOAD_FOLDER = os.path.join(
         os.path.abspath(os.path.dirname(__file__)),
         os.getenv('IZIN_UPLOAD_FOLDER', os.path.join('private_uploads', 'izin'))

@@ -40,10 +40,10 @@ izin_bp.add_url_rule(
     endpoint='batal_izin'
 )
 
-# Fasilitator & Admin endpoints
+# Fasilitator review endpoint (khusus Fasilitator Gedung)
 izin_bp.add_url_rule(
     '/review',
-    view_func=role_required('fasil', 'admin', verify_db=True)(get_izin_review),
+    view_func=role_required('fasil', verify_db=True)(get_izin_review),
     methods=['GET'],
     endpoint='get_izin_review'
 )
@@ -51,7 +51,7 @@ izin_bp.add_url_rule(
 # Shared detail & document endpoints (terproteksi object-level authorization)
 izin_bp.add_url_rule(
     '/<int:izin_id>',
-    view_func=role_required('mahasiswa', 'fasil', 'admin', verify_db=True)(get_detail_izin),
+    view_func=role_required('mahasiswa', 'fasil', verify_db=True)(get_detail_izin),
     methods=['GET'],
     endpoint='get_detail_izin'
 )
@@ -65,7 +65,7 @@ izin_bp.add_url_rule(
 
 izin_bp.add_url_rule(
     '/<int:izin_id>/dokumen',
-    view_func=role_required('mahasiswa', 'fasil', 'admin', verify_db=True)(get_dokumen_izin),
+    view_func=role_required('mahasiswa', 'fasil', verify_db=True)(get_dokumen_izin),
     methods=['GET'],
     endpoint='get_dokumen_izin'
 )

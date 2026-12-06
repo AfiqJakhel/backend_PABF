@@ -1,5 +1,5 @@
-from datetime import datetime
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive
 
 class Kamar(db.Model):
     __tablename__ = 'kamar'
@@ -11,8 +11,8 @@ class Kamar(db.Model):
     gedung_id = db.Column(db.Integer, db.ForeignKey('gedung.id', ondelete='CASCADE'), nullable=False, index=True)
     nomor_kamar = db.Column(db.String(20), nullable=False)
     lantai = db.Column(db.Integer, nullable=False, default=1)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
+    updated_at = db.Column(db.DateTime, default=now_utc_naive, onupdate=now_utc_naive)
 
     # Relasi
     penghuni = db.relationship('User', backref='kamar_ref', lazy='dynamic')

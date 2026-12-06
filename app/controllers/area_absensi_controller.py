@@ -6,19 +6,22 @@ Mengikuti pola controller existing di project.
 from flask import request, jsonify
 from flask_jwt_extended import get_jwt_identity
 
+from app.core.extensions import db
+from app.models.gedung import Gedung
+from app.repositories.area_absensi_repository import AreaAbsensiRepository
 from app.services.area_absensi_service import AreaAbsensiService
 from app.schemas.area_absensi_schemas import validate_buat_area, validate_update_area
 
 
 def get_semua_area():
-    """
-    GET /api/admin/area-absensi
-    Daftar semua area absensi dengan filter opsional.
-    Query params:
-        aktif : "true" untuk hanya menampilkan area aktif
-    """
+    """GET /api/admin/area-absensi[?aktif=true&gedung_id=<id>]"""
     aktif_only = request.args.get("aktif", "").lower() == "true"
-    data = AreaAbsensiService.get_semua_area(aktif_only=aktif_only)
+    gedung_id = request.args.get("gedung_id", type=int)
+    if gedung_id is not None:
+        areas = AreaAbsensiRepository.get_all(aktif_only=aktif_only, gedung_id=gedung_id)
+        data = [a.to_dict() for a in areas]
+    else:
+        data = AreaAbsensiService.get_semua_area(aktif_only=aktif_only)
     return jsonify({
         "success": True,
         "message": f"{len(data)} area absensi ditemukan.",
@@ -46,6 +49,13 @@ def buat_area():
             "success": False, "message": "Validasi gagal.",
             "errors": errors, "data": None
         }), 422
+
+    if parsed.get("gedung_id") is not None and not db.session.get(Gedung, parsed["gedung_id"]):
+        return jsonify({
+            "success": False,
+            "message": f"Gedung dengan ID {parsed['gedung_id']} tidak ditemukan.",
+            "data": None
+        }), 404
 
     admin_id = int(get_jwt_identity())
     result = AreaAbsensiService.buat_area(parsed, admin_id)
@@ -83,6 +93,13 @@ def update_area(area_id: int):
             "success": False, "message": "Validasi gagal.",
             "errors": errors, "data": None
         }), 422
+
+    if parsed.get("gedung_id") is not None and not db.session.get(Gedung, parsed["gedung_id"]):
+        return jsonify({
+            "success": False,
+            "message": f"Gedung dengan ID {parsed['gedung_id']} tidak ditemukan.",
+            "data": None
+        }), 404
 
     result, error = AreaAbsensiService.update_area(area_id, parsed)
     if error:

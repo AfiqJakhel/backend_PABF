@@ -1,5 +1,5 @@
-from datetime import datetime
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive
 
 
 class SesiPresensi(db.Model):
@@ -19,7 +19,7 @@ class SesiPresensi(db.Model):
     jam_mulai = db.Column(db.Time, nullable=True)
     jam_selesai = db.Column(db.Time, nullable=True)
     is_active = db.Column(db.Boolean, nullable=False, default=True, server_default=db.true())
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
 
     def __init__(self, kode: str = "", nama: str = "", jam_mulai=None, jam_selesai=None,
                  is_active: bool = True, **kwargs):

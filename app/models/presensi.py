@@ -1,5 +1,6 @@
 from datetime import datetime, date
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive, now_wib_naive, today_wib
 
 class Presensi(db.Model):
     __tablename__ = 'presensi'
@@ -10,8 +11,8 @@ class Presensi(db.Model):
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
     nim = db.Column(db.String(20), nullable=False, index=True)
-    tanggal = db.Column(db.Date, nullable=False, default=date.today, index=True)
-    waktu = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    tanggal = db.Column(db.Date, nullable=False, default=today_wib, index=True)
+    waktu = db.Column(db.DateTime, nullable=False, default=now_wib_naive)
     sesi = db.Column(db.String(20), nullable=False) # 'subuh', 'malam', 'kegiatan'
     latitude = db.Column(db.Float, nullable=True)
     longitude = db.Column(db.Float, nullable=True)
@@ -32,7 +33,7 @@ class Presensi(db.Model):
     status = db.Column(db.String(20), nullable=False, default='hadir') # 'hadir', 'terlambat', 'alfa', 'izin'
     foto_wajah = db.Column(db.String(255), nullable=True)
     keterangan = db.Column(db.Text, nullable=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
 
     # Relasi
     area = db.relationship('AreaAbsensi', backref=db.backref('presensi_list', lazy='dynamic'))
@@ -45,8 +46,8 @@ class Presensi(db.Model):
         super().__init__(**kwargs)
         self.user_id = user_id
         self.nim = nim
-        self.tanggal = tanggal or date.today()
-        self.waktu = waktu or datetime.utcnow()
+        self.tanggal = tanggal or today_wib()
+        self.waktu = waktu or now_wib_naive()
         self.sesi = sesi
         self.latitude = latitude
         self.longitude = longitude

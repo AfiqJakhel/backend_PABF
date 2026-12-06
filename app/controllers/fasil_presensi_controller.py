@@ -1,78 +1,97 @@
 """
-Controller untuk fitur Fasilitator — Monitoring & Rekapitulasi Presensi.
-Bertanggung jawab atas:
-  - Real-time monitoring kehadiran per sesi (Gedung-Scoped)
-  - Update status presensi secara manual (Anti-IDOR)
-  - Input presensi manual untuk mahasiswa yang belum absen (Anti-IDOR)
-  - Download/tampilkan rekap berdasarkan rentang tanggal (Gedung-Scoped)
-  - Verifikasi foto presensi (Gedung-Scoped)
-  - Export data presensi CSV (Gedung-Scoped, anti-spoofing)
+Controller untuk Monitoring, Verifikasi, Input Manual & Rekapitulasi Presensi.
+- Role `fasil`: terkunci ketat pada 1 gedung binaannya (anti-IDOR & anti-spoofing).
+- Role `admin`: akses global seluruh gedung dengan filter opsional `?gedung_id=<id>`.
 """
 
-import io
 import csv
-from datetime import date, datetime, time
-from flask import request, jsonify, Response
-from flask_jwt_extended import get_jwt_identity
+import io
+from datetime import date
+from flask import Response, jsonify, request
+from sqlalchemy.exc import IntegrityError
 from app.core.extensions import db
+from app.models.gedung import Gedung
+from app.models.kamar import Kamar
 from app.models.presensi import Presensi
 from app.models.user import User
-from app.models.kamar import Kamar
-from app.services.fasil_service import PresensiService
-from app.schemas.fasil_schemas import validate_update_presensi_manual, STATUS_PRESENSI_VALID, TIPE_SESI_VALID
+from app.repositories.fasil_repository import PresensiRepository, _presensi_building_filter
+from app.schemas.fasil_schemas import (
+    STATUS_PRESENSI_VALID,
+    TIPE_SESI_VALID,
+    validate_update_presensi_manual,
+)
 from app.services.fasil_scope_service import (
-    resolve_fasil_building,
+    get_all_buildings_summary,
+    resolve_building_scope,
     validate_presensi_in_building,
     validate_student_in_building,
 )
+from app.services.fasil_service import PresensiService
+from app.utils.timezone import now_wib_naive, today_wib
+
+
+def _sanitize_csv_cell(val) -> str:
+    """Cegah CSV Formula Injection (=, +, -, @, tab, CR) saat dibuka di Excel."""
+    if val is None:
+        return "-"
+    s = str(val)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+def _safe_str(val) -> str:
+    return str(val).strip() if val is not None else ""
 
 
 def get_rekap_sesi():
-    """
-    GET /api/fasil/presensi/sesi
-    Real-time: siapa sudah/belum absen untuk sesi tertentu hari ini.
-    Query params:
-        sesi    : str  'subuh' | 'malam' | 'kegiatan'  (wajib)
-        tanggal : str  YYYY-MM-DD                       (wajib)
-    """
-    gedung, err_resp, code = resolve_fasil_building()
+    """GET /api/fasil/presensi/sesi[?gedung_id=<id>]"""
+    gedung, is_admin, err_resp, code = resolve_building_scope(require_building_for_admin=False)
     if err_resp:
         return err_resp, code
 
-    tipe_sesi = request.args.get("sesi", "").strip()
+    tipe_sesi = request.args.get("sesi", "").strip().lower()
     tanggal_str = request.args.get("tanggal", "").strip()
 
     if not tipe_sesi:
         return jsonify({
             "success": False, "message": "'sesi' wajib diisi sebagai query parameter.", "data": None
         }), 400
+    if tipe_sesi not in TIPE_SESI_VALID:
+        return jsonify({
+            "success": False,
+            "message": f"'sesi' harus salah satu dari: {', '.join(sorted(TIPE_SESI_VALID))}.",
+            "data": None
+        }), 400
     if not tanggal_str:
         return jsonify({
             "success": False, "message": "'tanggal' wajib diisi sebagai query parameter.", "data": None
         }), 400
 
-    data, error = PresensiService.get_rekap_sesi(tipe_sesi, tanggal_str, gedung_id=gedung.id)
+    target_gid = gedung.id if gedung else None
+    data, error = PresensiService.get_rekap_sesi(tipe_sesi, tanggal_str, gedung_id=target_gid)
     if error:
         return jsonify({"success": False, "message": error, "data": None}), 400
 
-    data["gedung_id"] = gedung.id
-    data["nama_gedung"] = gedung.nama_gedung
+    label = gedung.nama_gedung if gedung else "Semua Gedung Asrama"
+    data["gedung_id"] = target_gid
+    data["nama_gedung"] = label
+    data["is_admin"] = is_admin
+    if is_admin:
+        data["daftar_gedung"] = get_all_buildings_summary()
 
-    return jsonify({"success": True, "message": f"Rekap sesi berhasil diambil untuk {gedung.nama_gedung}.", "data": data}), 200
+    return jsonify({"success": True, "message": f"Rekap sesi berhasil diambil untuk {label}.", "data": data}), 200
 
 
 def update_presensi_manual(presensi_id: int):
-    """
-    PATCH /api/fasil/presensi/<presensi_id>/status
-    Ubah status kehadiran mahasiswa yang sudah memiliki record presensi.
-    IDOR Protection: Menolak jika record presensi milik gedung lain.
-    """
-    gedung, err_resp, code = resolve_fasil_building()
+    """PATCH /api/fasil/presensi/<presensi_id>/status"""
+    gedung, is_admin, err_resp, code = resolve_building_scope(require_building_for_admin=False)
     if err_resp:
         return err_resp, code
 
-    # IDOR Check
-    presensi, err_msg, status_code = validate_presensi_in_building(presensi_id, gedung.id)
+    presensi, err_msg, status_code = validate_presensi_in_building(
+        presensi_id, None if is_admin else gedung.id
+    )
     if err_msg:
         return jsonify({"success": False, "message": err_msg, "data": None}), status_code
 
@@ -86,6 +105,10 @@ def update_presensi_manual(presensi_id: int):
             "success": False, "message": "Validasi gagal.", "errors": errors, "data": None
         }), 422
 
+    # Backfill snapshot gedung_id bila record lama kosong
+    if presensi.gedung_id is None and presensi.user and presensi.user.kamar_ref:
+        presensi.gedung_id = presensi.user.kamar_ref.gedung_id
+
     result, error = PresensiService.update_status_manual(presensi_id, parsed)
     if error:
         return jsonify({"success": False, "message": error, "data": None}), 404
@@ -96,12 +119,8 @@ def update_presensi_manual(presensi_id: int):
 
 
 def input_presensi_manual():
-    """
-    POST /api/fasil/presensi/manual
-    Buat record presensi baru secara manual (untuk mahasiswa yang belum absen sama sekali).
-    IDOR Protection: Menolak jika user_id bukan mahasiswa di gedung binaan fasilitator.
-    """
-    gedung, err_resp, code = resolve_fasil_building()
+    """POST /api/fasil/presensi/manual"""
+    gedung, is_admin, err_resp, code = resolve_building_scope(require_building_for_admin=False)
     if err_resp:
         return err_resp, code
 
@@ -111,17 +130,19 @@ def input_presensi_manual():
 
     errors = []
     user_id = data.get("user_id")
-    sesi = data.get("sesi", "").strip()
-    status = data.get("status", "").strip().lower()
-    keterangan = data.get("keterangan", "").strip() or None
-    tanggal_str = data.get("tanggal")
+    sesi = _safe_str(data.get("sesi")).lower()
+    status = _safe_str(data.get("status")).lower()
+    keterangan = _safe_str(data.get("keterangan")) or None
+    tanggal_str = _safe_str(data.get("tanggal")) or None
 
-    if not user_id or not isinstance(user_id, int):
-        errors.append("'user_id' wajib diisi dan harus berupa integer.")
+    if user_id is None or isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+        errors.append("'user_id' wajib diisi dan harus berupa integer positif.")
     if not sesi or sesi not in TIPE_SESI_VALID:
         errors.append(f"'sesi' wajib diisi dan harus salah satu dari: {', '.join(sorted(TIPE_SESI_VALID))}.")
     if not status or status not in STATUS_PRESENSI_VALID:
         errors.append(f"'status' wajib diisi dan harus salah satu dari: {', '.join(sorted(STATUS_PRESENSI_VALID))}.")
+    if status in ("izin", "sakit") and not keterangan:
+        errors.append("'keterangan' wajib diisi ketika status adalah 'izin' atau 'sakit'.")
 
     tanggal = None
     if tanggal_str:
@@ -135,17 +156,16 @@ def input_presensi_manual():
             "success": False, "message": "Validasi gagal.", "errors": errors, "data": None
         }), 422
 
-    # IDOR Check: Ensure student is in facilitator's building
-    student, err_msg, status_code = validate_student_in_building(user_id, gedung.id)
+    student, err_msg, status_code = validate_student_in_building(
+        user_id, None if is_admin else gedung.id
+    )
     if err_msg:
         return jsonify({"success": False, "message": err_msg, "data": None}), status_code
 
-    tanggal = tanggal or date.today()
+    tanggal = tanggal or today_wib()
+    target_gid = student.kamar_ref.gedung_id if student.kamar_ref else (gedung.id if gedung else None)
 
-    # Cek apakah sudah ada record untuk hari ini dan sesi ini
-    existing = Presensi.query.filter_by(
-        user_id=user_id, tanggal=tanggal, sesi=sesi
-    ).first()
+    existing = Presensi.query.filter_by(user_id=user_id, tanggal=tanggal, sesi=sesi).first()
     if existing:
         return jsonify({
             "success": False,
@@ -153,17 +173,24 @@ def input_presensi_manual():
             "data": None
         }), 409
 
-    from app.repositories.fasil_repository import PresensiRepository
-    presensi = PresensiRepository.create_manual({
-        "user_id": user_id,
-        "nim": student.nim,
-        "tanggal": tanggal,
-        "waktu": datetime.utcnow(),
-        "sesi": sesi,
-        "status": status,
-        "keterangan": keterangan,
-        "gedung_id": gedung.id
-    })
+    try:
+        presensi = PresensiRepository.create_manual({
+            "user_id": user_id,
+            "nim": student.nim,
+            "tanggal": tanggal,
+            "waktu": now_wib_naive(),
+            "sesi": sesi,
+            "status": status,
+            "keterangan": keterangan,
+            "gedung_id": target_gid,
+        })
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({
+            "success": False,
+            "message": f"Mahasiswa sudah memiliki record presensi untuk sesi '{sesi}' pada tanggal {tanggal.isoformat()}.",
+            "data": None
+        }), 409
 
     return jsonify({
         "success": True, "message": "Presensi manual berhasil diinput.", "data": presensi.to_dict()
@@ -171,11 +198,8 @@ def input_presensi_manual():
 
 
 def get_rekap_rentang():
-    """
-    GET /api/fasil/presensi/rekap
-    Rekap presensi berdasarkan rentang tanggal (Scoped to Facilitator's Building).
-    """
-    gedung, err_resp, code = resolve_fasil_building()
+    """GET /api/fasil/presensi/rekap[?gedung_id=<id>]"""
+    gedung, is_admin, err_resp, code = resolve_building_scope(require_building_for_admin=False)
     if err_resp:
         return err_resp, code
 
@@ -183,8 +207,8 @@ def get_rekap_rentang():
     tgl_selesai = request.args.get("tanggal_selesai", "").strip()
     tipe_sesi = request.args.get("sesi") or None
     user_id = request.args.get("user_id", type=int)
-    page = request.args.get("page", 1, type=int)
-    per_page = min(request.args.get("per_page", 20, type=int), 100)
+    page = max(1, request.args.get("page", 1, type=int) or 1)
+    per_page = min(max(1, request.args.get("per_page", 20, type=int) or 20), 100)
     summary = request.args.get("summary", "false").lower() == "true"
 
     if not tgl_mulai or not tgl_selesai:
@@ -194,51 +218,53 @@ def get_rekap_rentang():
             "data": None
         }), 400
 
-    # IDOR Check if filtering by specific user_id
+    target_gid = gedung.id if gedung else None
     if user_id:
-        student, err_msg, status_code = validate_student_in_building(user_id, gedung.id)
+        _student, err_msg, status_code = validate_student_in_building(user_id, target_gid)
         if err_msg:
             return jsonify({"success": False, "message": err_msg, "data": None}), status_code
 
     data, error = PresensiService.get_rekap_rentang(
-        tgl_mulai, tgl_selesai, tipe_sesi, user_id, page, per_page, summary, gedung_id=gedung.id
+        tgl_mulai, tgl_selesai, tipe_sesi, user_id, page, per_page, summary, gedung_id=target_gid
     )
     if error:
         return jsonify({"success": False, "message": error, "data": None}), 400
 
-    data["gedung_id"] = gedung.id
-    data["nama_gedung"] = gedung.nama_gedung
+    data["is_admin"] = is_admin
+    data["gedung_id"] = target_gid
+    data["nama_gedung"] = gedung.nama_gedung if gedung else "Semua Gedung Asrama"
+    if is_admin:
+        data["daftar_gedung"] = get_all_buildings_summary()
 
     return jsonify({"success": True, "message": "Rekap presensi berhasil diambil.", "data": data}), 200
 
 
-def resolve_sesi_time_window(tipe_sesi: str, target_date: date):
-    """
-    Menentukan rentang waktu sesi (waktu_mulai, waktu_selesai) dan status waktu aktif/berakhir
-    berdasarkan tabel SesiAbsensi atau default jam sesi operasional asrama.
-    """
+def resolve_sesi_time_window(tipe_sesi: str, target_date: date, gedung_id: int | None = None):
     from app.services.sesi_manager import resolve_sesi_info
-    info = resolve_sesi_info(tipe_sesi, target_date=target_date)
+    info = resolve_sesi_info(tipe_sesi, target_date=target_date, gedung_id=gedung_id)
     return info["waktu_mulai_dt"], info["waktu_selesai_dt"], info["is_aktif"], info["is_ended"]
 
 
 def get_daftar_verifikasi():
     """
-    GET /api/fasil/presensi/verifikasi
-    Daftar verifikasi presensi seluruh mahasiswa di gedung binaan fasilitator.
-    Dibatasi ketat hanya untuk mahasiswa pada gedung binaan fasilitator!
-    Seluruh mahasiswa di gedung binaan akan ditampilkan, terlepas dari apakah sudah absen atau belum.
-    Status dihitung secara dinamis berdasarkan waktu server dan ketersediaan record presensi:
-      - Sudah absen: status dari record presensi (hadir, terlambat, izin, sakit, alfa)
-      - Belum absen & waktu belum berakhir: belum_absen
-      - Belum absen & waktu berakhir: alfa
+    GET /api/fasil/presensi/verifikasi[?gedung_id=<id>&tanggal=YYYY-MM-DD]
+    Pure READ endpoint (tidak lagi melakukan mutasi DB diam-diam saat HTTP GET;
+    status 'terlambat' dipertahankan sesuai catatan absen untuk ditinjau manual fasilitator).
     """
-    gedung, err_resp, code = resolve_fasil_building()
+    gedung, is_admin, err_resp, code = resolve_building_scope(require_building_for_admin=False)
     if err_resp:
         return err_resp, code
 
-    tanggal_aktif = date.today()
-    now = datetime.now()
+    now = now_wib_naive()
+    tanggal_param = request.args.get("tanggal", "").strip()
+    if tanggal_param:
+        try:
+            tanggal_aktif = date.fromisoformat(tanggal_param)
+        except ValueError:
+            return jsonify({"success": False, "message": "Format 'tanggal' harus YYYY-MM-DD.", "data": None}), 400
+    else:
+        tanggal_aktif = today_wib()
+
     tipe_sesi = (request.args.get("sesi", "").strip().lower() or "subuh")
     if tipe_sesi not in TIPE_SESI_VALID:
         return jsonify({
@@ -249,18 +275,21 @@ def get_daftar_verifikasi():
 
     status_filter = request.args.get("status", "").strip().lower()
     search = request.args.get("search", "").strip()
-    page = request.args.get("page", 1, type=int)
-    per_page = min(request.args.get("per_page", 50, type=int), 100)
+    page = max(1, request.args.get("page", 1, type=int) or 1)
+    per_page = min(max(1, request.args.get("per_page", 50, type=int) or 50), 200)
 
-    # 1. Resolusi rentang waktu sesi & status aktif / berakhir
-    waktu_mulai, waktu_selesai, is_active, is_ended = resolve_sesi_time_window(tipe_sesi, tanggal_aktif)
+    target_gid = gedung.id if gedung else None
+    waktu_mulai, waktu_selesai, is_active, is_ended = resolve_sesi_time_window(
+        tipe_sesi, tanggal_aktif, gedung_id=target_gid
+    )
 
-    # 2. Query seluruh mahasiswa binaan di gedung fasilitator ini
     mahasiswa_query = (
         User.query
         .join(Kamar, User.kamar_id == Kamar.id)
-        .filter(User.role == 'mahasiswa', Kamar.gedung_id == gedung.id)
+        .filter(User.role == 'mahasiswa')
     )
+    if target_gid is not None:
+        mahasiswa_query = mahasiswa_query.filter(Kamar.gedung_id == target_gid)
 
     if search:
         search_like = f"%{search}%"
@@ -268,20 +297,19 @@ def get_daftar_verifikasi():
             db.or_(User.nama.ilike(search_like), User.nim.ilike(search_like))
         )
 
-    mahasiswa_list = mahasiswa_query.order_by(Kamar.nomor_kamar.asc(), User.nama.asc()).all()
+    mahasiswa_list = mahasiswa_query.order_by(Kamar.gedung_id.asc(), Kamar.nomor_kamar.asc(), User.nama.asc()).all()
+    gedung_name_map = {g.id: g.nama_gedung for g in Gedung.query.all()}
 
-    # 3. Lookup data presensi untuk mahasiswa-mahasiswa tersebut pada tanggal dan sesi ini
     mhs_ids = [m.id for m in mahasiswa_list]
     presensi_map = {}
     if mhs_ids:
         records = Presensi.query.filter(
             Presensi.tanggal == tanggal_aktif,
             Presensi.sesi == tipe_sesi,
-            Presensi.user_id.in_(mhs_ids)
+            Presensi.user_id.in_(mhs_ids),
         ).all()
         presensi_map = {p.user_id: p for p in records}
 
-    # 4. Gabungkan seluruh mahasiswa dengan data presensi
     items = []
     counts = {
         "all": len(mahasiswa_list),
@@ -298,47 +326,20 @@ def get_daftar_verifikasi():
     for m in mahasiswa_list:
         p = presensi_map.get(m.id)
         kamar_nomor = m.kamar_ref.nomor_kamar if m.kamar_ref else "-"
+        m_gedung_id = m.kamar_ref.gedung_id if m.kamar_ref else target_gid
+        m_gedung_nama = gedung_name_map.get(m_gedung_id, "Asrama UNAND")
 
         if p:
             item = p.to_dict()
             item['nama_mahasiswa'] = m.nama
             item['nim'] = m.nim
-            item['gedung'] = gedung.nama_gedung
+            item['gedung_id'] = m_gedung_id
+            item['gedung'] = m_gedung_nama
             item['kamar'] = kamar_nomor
+            item['foto_url'] = f"/uploads/{p.foto_wajah}" if p.foto_wajah else None
             item['has_record'] = True
 
-            # Validasi batas akhir waktu sesi:
-            # Jika waktu presensi melewati batas akhir sesi (misal subuh berakhir 07:00 tapi absen jam 16:54),
-            # maka presensi dianggap tidak sah dan status otomatis menjadi ALFA.
-            # Catatan: Presensi yang telah disetujui/diverifikasi oleh Fasilitator atau berstatus 'hadir'/'izin'/'sakit'
-            # tidak boleh dioverride kembali menjadi ALFA.
-            is_lewat_batas_waktu = False
-            if p.waktu and waktu_selesai and p.waktu > waktu_selesai:
-                is_lewat_batas_waktu = True
-
-            is_verified_fasil = bool(
-                p.keterangan and any(kw in p.keterangan.lower() for kw in ("diverifikasi", "disetujui", "fasil"))
-            )
-
-            if is_lewat_batas_waktu and p.status.lower() not in ("izin", "sakit", "hadir") and not is_verified_fasil:
-                current_status = "alfa"
-                item['status'] = "alfa"
-                ket_lewat = "Presensi melewati batas waktu sesi (Alfa)"
-                if not item.get('keterangan'):
-                    item['keterangan'] = ket_lewat
-                elif "melewati batas waktu" not in item['keterangan']:
-                    item['keterangan'] = f"{item['keterangan']} | {ket_lewat}"
-
-                # Sinkronkan ke database jika record sebelumnya berstatus hadir/terlambat
-                if p.status != "alfa":
-                    p.status = "alfa"
-                    if not p.keterangan:
-                        p.keterangan = ket_lewat
-                    elif "melewati batas waktu" not in p.keterangan:
-                        p.keterangan = f"{p.keterangan} | {ket_lewat}"
-                    db.session.commit()
-            else:
-                current_status = p.status.lower()
+            current_status = (p.status or "hadir").lower()
 
             if not p.area_absensi_id and p.latitude is not None:
                 counts["luar_zona"] += 1
@@ -352,8 +353,8 @@ def get_daftar_verifikasi():
                 'user_id': m.id,
                 'nim': m.nim,
                 'nama_mahasiswa': m.nama,
-                'gedung_id': gedung.id,
-                'gedung': gedung.nama_gedung,
+                'gedung_id': m_gedung_id,
+                'gedung': m_gedung_nama,
                 'kamar': kamar_nomor,
                 'tanggal': tanggal_aktif.isoformat(),
                 'waktu': None,
@@ -369,7 +370,7 @@ def get_daftar_verifikasi():
                 'foto_url': None,
                 'keterangan': keterangan_default,
                 'created_at': None,
-                'has_record': False
+                'has_record': False,
             }
 
         if current_status in counts:
@@ -377,7 +378,6 @@ def get_daftar_verifikasi():
 
         items.append(item)
 
-    # 5. Terapkan filter status jika ada
     if status_filter and status_filter != "all":
         if status_filter == "luar_zona":
             filtered_items = [it for it in items if it.get('has_record') and not it.get('location_valid')]
@@ -392,45 +392,46 @@ def get_daftar_verifikasi():
 
     total = len(filtered_items)
     start_idx = (page - 1) * per_page
-    end_idx = start_idx + per_page
-    paginated_items = filtered_items[start_idx:end_idx]
+    paginated_items = filtered_items[start_idx:start_idx + per_page]
     pages = (total + per_page - 1) // per_page if total > 0 else 1
+    label = gedung.nama_gedung if gedung else "Semua Gedung Asrama"
+
+    resp_data = {
+        "is_admin": is_admin,
+        "gedung_id": target_gid,
+        "nama_gedung": label,
+        "tanggal": tanggal_aktif.isoformat(),
+        "sesi": tipe_sesi,
+        "server_time": now.isoformat(),
+        "waktu_mulai": waktu_mulai.isoformat() if waktu_mulai else None,
+        "waktu_selesai": waktu_selesai.isoformat() if waktu_selesai else None,
+        "is_active": is_active,
+        "is_ended": is_ended,
+        "counts": counts,
+        "items": paginated_items,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "per_page": per_page,
+    }
+    if is_admin:
+        resp_data["daftar_gedung"] = get_all_buildings_summary()
 
     return jsonify({
         "success": True,
-        "message": f"Daftar verifikasi presensi {gedung.nama_gedung} berhasil diambil.",
-        "data": {
-            "gedung_id": gedung.id,
-            "nama_gedung": gedung.nama_gedung,
-            "tanggal": tanggal_aktif.isoformat(),
-            "sesi": tipe_sesi,
-            "server_time": now.isoformat(),
-            "waktu_mulai": waktu_mulai.isoformat() if waktu_mulai else None,
-            "waktu_selesai": waktu_selesai.isoformat() if waktu_selesai else None,
-            "is_active": is_active,
-            "is_ended": is_ended,
-            "counts": counts,
-            "items": paginated_items,
-            "total": total,
-            "page": page,
-            "pages": pages,
-            "per_page": per_page,
-        }
+        "message": f"Daftar verifikasi presensi {label} berhasil diambil.",
+        "data": resp_data,
     }), 200
 
 
 def export_rekap():
     """
-    GET /api/fasil/presensi/export
-    Ekspor data rekapitulasi presensi ke berkas CSV.
-    ANTI-SPOOFING: Mengabaikan query param building_id/gedung_id!
-    Selalu mengekspor data gedung binaan fasilitator yang sedang login.
-    Query params:
-        tanggal_mulai   : str YYYY-MM-DD (wajib)
-        tanggal_selesai : str YYYY-MM-DD (wajib)
-        sesi            : str (opsional)
+    GET /api/fasil/presensi/export[?gedung_id=<id>]
+    - Untuk `fasil`: mengabaikan parameter gedung_id (anti-spoofing, selalu gedung binaannya).
+    - Untuk `admin`: mengekspor semua gedung atau gedung terpilih via `?gedung_id=<id>`.
+    - Seluruh sel disanitasi dari CSV Formula Injection.
     """
-    gedung, err_resp, code = resolve_fasil_building()
+    gedung, _is_admin, err_resp, code = resolve_building_scope(require_building_for_admin=False)
     if err_resp:
         return err_resp, code
 
@@ -451,67 +452,60 @@ def export_rekap():
     except ValueError:
         return jsonify({"success": False, "message": "Format tanggal harus YYYY-MM-DD.", "data": None}), 400
 
-    # Query all records for this building
-    query = (
-        Presensi.query
-        .filter(
-            Presensi.tanggal >= tgl_mulai,
-            Presensi.tanggal <= tgl_selesai,
-            db.or_(
-                Presensi.gedung_id == gedung.id,
-                Presensi.user.has(User.kamar_ref.has(Kamar.gedung_id == gedung.id))
-            )
-        )
+    if tgl_selesai < tgl_mulai:
+        return jsonify({
+            "success": False,
+            "message": "'tanggal_selesai' tidak boleh sebelum 'tanggal_mulai'.",
+            "data": None
+        }), 400
+
+    query = Presensi.query.filter(
+        Presensi.tanggal >= tgl_mulai,
+        Presensi.tanggal <= tgl_selesai,
     )
+    if gedung is not None:
+        query = query.filter(_presensi_building_filter(gedung.id))
     if tipe_sesi and tipe_sesi != "all":
         query = query.filter(Presensi.sesi == tipe_sesi)
 
     records = query.order_by(Presensi.tanggal.desc(), Presensi.waktu.desc()).all()
+    gedung_name_map = {g.id: g.nama_gedung for g in Gedung.query.all()}
 
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
-        "NIM",
-        "Nama Mahasiswa",
-        "Gedung",
-        "Kamar",
-        "Tanggal",
-        "Waktu",
-        "Sesi",
-        "Status",
-        "Keterangan",
-        "Lokasi Valid",
-        "Latitude",
-        "Longitude",
-        "Area Polygon"
+        "NIM", "Nama Mahasiswa", "Gedung", "Kamar", "Tanggal", "Waktu",
+        "Sesi", "Status", "Keterangan", "Lokasi Valid", "Latitude", "Longitude", "Area Polygon"
     ])
 
     for r in records:
         mhs_nama = r.user.nama if r.user else "-"
         kamar_str = r.user.kamar_ref.nomor_kamar if r.user and r.user.kamar_ref else "-"
+        rec_gid = r.gedung_id or (r.user.kamar_ref.gedung_id if r.user and r.user.kamar_ref else None)
+        rec_gedung_nama = gedung_name_map.get(rec_gid, gedung.nama_gedung if gedung else "-")
         waktu_str = r.waktu.strftime("%H:%M:%S") if r.waktu else "-"
         lokasi_valid = "Ya" if r.area_absensi_id else "Tidak (Luar Zona)"
         area_str = r.area.nama if r.area else "-"
 
         writer.writerow([
-            r.nim,
-            mhs_nama,
-            gedung.nama_gedung,
-            kamar_str,
+            _sanitize_csv_cell(r.nim),
+            _sanitize_csv_cell(mhs_nama),
+            _sanitize_csv_cell(rec_gedung_nama),
+            _sanitize_csv_cell(kamar_str),
             r.tanggal.isoformat() if r.tanggal else "-",
             waktu_str,
-            r.sesi,
-            r.status,
-            r.keterangan or "-",
+            _sanitize_csv_cell(r.sesi),
+            _sanitize_csv_cell(r.status),
+            _sanitize_csv_cell(r.keterangan or "-"),
             lokasi_valid,
-            str(r.latitude) if r.latitude else "-",
-            str(r.longitude) if r.longitude else "-",
-            area_str
+            str(r.latitude) if r.latitude is not None else "-",
+            str(r.longitude) if r.longitude is not None else "-",
+            _sanitize_csv_cell(area_str),
         ])
 
     csv_data = output.getvalue()
-    safe_gedung = gedung.nama_gedung.replace(" ", "_").lower()
-    filename = f"rekap_presensi_{safe_gedung}_{tgl_mulai_str}_{tgl_selesai_str}.csv"
+    label_slug = gedung.nama_gedung.replace(" ", "_").lower() if gedung else "semua_gedung"
+    filename = f"rekap_presensi_{label_slug}_{tgl_mulai_str}_{tgl_selesai_str}.csv"
 
     return Response(
         csv_data,

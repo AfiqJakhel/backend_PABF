@@ -1,29 +1,48 @@
-﻿"""
-Schemas validasi input untuk Area Absensi (admin).
-Mengikuti pola validasi manual dari fasil_schemas.py.
+"""
+Schemas validasi input untuk Area Absensi (admin & fasilitator).
 """
 
 from app.utils.polygon import validate_coordinates, geojson_coords_to_wkt
 
 
+def _parse_bool(value, field_name: str = "is_active") -> tuple[bool | None, str | None]:
+    if isinstance(value, bool):
+        return value, None
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value), None
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("true", "1", "yes", "ya"):
+            return True, None
+        if low in ("false", "0", "no", "tidak"):
+            return False, None
+    return None, f"'{field_name}' harus berupa boolean (true/false)."
+
+
+def _parse_optional_gedung_id(raw) -> tuple[int | None, str | None]:
+    if raw is None or raw == "":
+        return None, None
+    if isinstance(raw, bool):
+        return None, "'gedung_id' harus berupa integer."
+    try:
+        gid = int(raw)
+        if gid <= 0:
+            return None, "'gedung_id' harus bernilai positif."
+        return gid, None
+    except (ValueError, TypeError):
+        return None, "'gedung_id' harus berupa integer."
+
+
 def validate_buat_area(data: dict) -> tuple[list, dict]:
     """
     Validasi payload untuk membuat area absensi baru.
-
-    Fields:
-        nama        : str, maks 100 karakter (wajib)
-        deskripsi   : str (opsional)
-        coordinates : list GeoJSON [[[lon, lat], ...]] (wajib)
-        is_active   : bool (opsional, default True)
-
-    Returns:
-        (errors: list[str], parsed: dict)
+    Mendukung `gedung_id` opsional (untuk admin; pada endpoint fasil akan ditimpa gedung binaannya).
     """
     errors = []
     parsed = {}
 
-    # nama
-    nama = str(data.get("nama", "")).strip()
+    raw_nama = data.get("nama")
+    nama = str(raw_nama).strip() if raw_nama is not None else ""
     if not nama:
         errors.append("'nama' area absensi wajib diisi.")
     elif len(nama) > 100:
@@ -31,10 +50,9 @@ def validate_buat_area(data: dict) -> tuple[list, dict]:
     else:
         parsed["nama"] = nama
 
-    # deskripsi (opsional)
-    parsed["deskripsi"] = data.get("deskripsi") or None
+    raw_desc = data.get("deskripsi")
+    parsed["deskripsi"] = str(raw_desc).strip() or None if raw_desc is not None else None
 
-    # coordinates
     coordinates = data.get("coordinates")
     if coordinates is None:
         errors.append("'coordinates' polygon wajib disertakan.")
@@ -48,28 +66,33 @@ def validate_buat_area(data: dict) -> tuple[list, dict]:
             except ValueError as e:
                 errors.append(str(e))
 
-    # is_active (opsional)
-    if "is_active" in data:
-        parsed["is_active"] = bool(data["is_active"])
+    if "is_active" in data and data["is_active"] is not None:
+        val_bool, bool_err = _parse_bool(data["is_active"], "is_active")
+        if bool_err:
+            errors.append(bool_err)
+        else:
+            parsed["is_active"] = val_bool
     else:
         parsed["is_active"] = True
+
+    if "gedung_id" in data:
+        gid, gid_err = _parse_optional_gedung_id(data["gedung_id"])
+        if gid_err:
+            errors.append(gid_err)
+        else:
+            parsed["gedung_id"] = gid
 
     return errors, parsed
 
 
 def validate_update_area(data: dict) -> tuple[list, dict]:
-    """
-    Validasi payload untuk mengupdate area absensi.
-    Semua field bersifat opsional, minimal satu harus ada.
-
-    Returns:
-        (errors: list[str], parsed: dict)
-    """
+    """Validasi payload untuk mengupdate area absensi."""
     errors = []
     parsed = {}
 
     if "nama" in data:
-        nama = str(data["nama"]).strip()
+        raw_nama = data.get("nama")
+        nama = str(raw_nama).strip() if raw_nama is not None else ""
         if not nama:
             errors.append("'nama' tidak boleh kosong jika disertakan.")
         elif len(nama) > 100:
@@ -78,7 +101,8 @@ def validate_update_area(data: dict) -> tuple[list, dict]:
             parsed["nama"] = nama
 
     if "deskripsi" in data:
-        parsed["deskripsi"] = data["deskripsi"] or None
+        raw_desc = data.get("deskripsi")
+        parsed["deskripsi"] = str(raw_desc).strip() or None if raw_desc is not None else None
 
     if "coordinates" in data:
         coordinates = data["coordinates"]
@@ -92,7 +116,18 @@ def validate_update_area(data: dict) -> tuple[list, dict]:
                 errors.append(str(e))
 
     if "is_active" in data:
-        parsed["is_active"] = bool(data["is_active"])
+        val_bool, bool_err = _parse_bool(data["is_active"], "is_active")
+        if bool_err:
+            errors.append(bool_err)
+        else:
+            parsed["is_active"] = val_bool
+
+    if "gedung_id" in data:
+        gid, gid_err = _parse_optional_gedung_id(data["gedung_id"])
+        if gid_err:
+            errors.append(gid_err)
+        else:
+            parsed["gedung_id"] = gid
 
     if not parsed and not errors:
         errors.append("Tidak ada field yang dapat diperbarui.")

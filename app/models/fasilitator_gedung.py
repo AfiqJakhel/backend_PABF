@@ -1,5 +1,5 @@
-from datetime import datetime
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive
 
 
 class FasilitatorGedung(db.Model):
@@ -21,7 +21,7 @@ class FasilitatorGedung(db.Model):
     gedung_id = db.Column(
         db.Integer, db.ForeignKey('gedung.id', ondelete='CASCADE'), nullable=False, index=True
     )
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
 
     fasilitator = db.relationship(
         'User', backref=db.backref('gedung_tanggungan', lazy='dynamic', cascade='all, delete-orphan')

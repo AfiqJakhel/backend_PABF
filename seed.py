@@ -1,7 +1,8 @@
 import os
-from datetime import datetime, date, time
+from datetime import datetime, date, time, timedelta
 import pymysql
 from dotenv import load_dotenv
+from sqlalchemy import inspect as sa_inspect
 
 # Load env variables
 load_dotenv()
@@ -40,15 +41,23 @@ def seed_database():
         SesiPresensi, FasilitatorGedung, IzinDokumen
     )
     from app.models.area_absensi import AreaAbsensi
+    from app.utils.timezone import now_utc_naive
 
+    reset_passwords = os.getenv('SEED_RESET_PASSWORDS', 'false').lower() in ('true', '1', 'yes')
     app = create_app()
     with app.app_context():
-        print("[*] Membuat / memeriksa tabel-tabel di database...")
-        db.create_all()
-        print("[OK] Tabel berhasil diperiksa/dibuat.")
+        inspector = sa_inspect(db.engine)
+        required_tables = {'users', 'gedung', 'kamar', 'presensi', 'izin', 'kegiatan', 'sesi_presensi', 'fasilitator_gedung', 'izin_dokumen', 'area_absensi'}
+        missing = required_tables - set(inspector.get_table_names())
+        if missing:
+            raise RuntimeError(
+                f"Tabel database belum lengkap ({', '.join(sorted(missing))}). "
+                "Jalankan 'flask db upgrade' terlebih dahulu sebelum menjalankan seed.py."
+            )
+        print("[OK] Seluruh tabel hasil migrasi Alembic terverifikasi.")
 
         # =========================================================================
-        # 1. SEED ADMIN & FASILITATOR (3 GEDUNG)
+        # 1. SEED ADMIN & FASILITATOR (6 GEDUNG: 3 PUTRA + 3 PUTRI)
         # =========================================================================
         admin = User.query.filter_by(nim='admin').first()
         if not admin:
@@ -62,7 +71,7 @@ def seed_database():
             db.session.add(admin)
             db.session.flush()
             print("[OK] User Admin dibuat (admin / admin123)")
-        else:
+        elif reset_passwords:
             admin.set_password('admin123')
 
         fasil_specs = [
@@ -137,7 +146,8 @@ def seed_database():
                 fasil.asal = spec["asal"]
                 fasil.jekel = spec["jekel"]
                 fasil.email = spec["email"]
-                fasil.set_password(spec["password"])
+                if reset_passwords:
+                    fasil.set_password(spec["password"])
             fasils[spec["nim"]] = fasil
 
         db.session.commit()
@@ -190,25 +200,31 @@ def seed_database():
         if not sesi_pagi:
             sesi_pagi = SesiPresensi(
                 kode='subuh',
-                nama='Pagi',
-                jam_mulai=time(5, 0, 0),
-                jam_selesai=time(6, 30, 0),
+                nama='Subuh',
+                jam_mulai=time(4, 30, 0),
+                jam_selesai=time(6, 0, 0),
                 is_active=True
             )
             db.session.add(sesi_pagi)
-            print("[OK] Master Sesi Presensi 'Pagi' (subuh) dibuat.")
+            print("[OK] Master Sesi Presensi 'Subuh' (04:30-06:00 WIB) dibuat.")
+        else:
+            sesi_pagi.jam_mulai = time(4, 30, 0)
+            sesi_pagi.jam_selesai = time(6, 0, 0)
 
         sesi_malam = SesiPresensi.query.filter_by(kode='malam').first()
         if not sesi_malam:
             sesi_malam = SesiPresensi(
                 kode='malam',
                 nama='Malam',
-                jam_mulai=time(21, 0, 0),
-                jam_selesai=time(22, 30, 0),
+                jam_mulai=time(19, 0, 0),
+                jam_selesai=time(21, 0, 0),
                 is_active=True
             )
             db.session.add(sesi_malam)
-            print("[OK] Master Sesi Presensi 'Malam' (malam) dibuat.")
+            print("[OK] Master Sesi Presensi 'Malam' (19:00-21:00 WIB) dibuat.")
+        else:
+            sesi_malam.jam_mulai = time(19, 0, 0)
+            sesi_malam.jam_selesai = time(21, 0, 0)
 
         db.session.commit()
 
@@ -334,7 +350,8 @@ def seed_database():
                     mhs.asal = s["asal"]
                     mhs.jekel = s.get("jekel", "L")
                     mhs.kamar_id = kamar_obj.id
-                    mhs.set_password('password123')
+                    if reset_passwords:
+                        mhs.set_password('password123')
                 mhs_objects[s["nim"]] = mhs
 
         db.session.commit()
@@ -477,7 +494,7 @@ def seed_database():
                 disetujui_oleh=fasils["fasil01"].id,
                 catatan_fasil='Istirahat yang cukup dan minum obat teratur.',
                 jenis='full',
-                reviewed_at=datetime.utcnow()
+                reviewed_at=now_utc_naive()
             )
             db.session.add(izin_a)
             print("[OK] Sample Izin disetujui untuk Gedung A dibuat.")
@@ -522,6 +539,7 @@ def seed_database():
                 waktu_mulai=datetime.combine(hari_ini, time(8, 0, 0)),
                 waktu_selesai=datetime.combine(hari_ini, time(22, 0, 0)),
                 status='aktif',
+                gedung_id=gedungs["Gedung Asrama Putra A"].id,
                 dibuat_oleh=fasils["fasil01"].id,
                 keterangan='Kegiatan rutin mingguan pembinaan karakter dan silaturahmi penghuni asrama.'
             )
@@ -561,21 +579,22 @@ def seed_database():
                 db.session.add(p_keg)
 
         # =========================================================================
-        # 10. SEED SAMPLE PENGAJUAN PERIZINAN (IZIN)
+        # 10. SEED SAMPLE PENGAJUAN PERIZINAN (IZIN) — KHUSUS MAHASISWA GEDUNG A
         # =========================================================================
         fasil_a = fasils["fasil01"]
-        mhs_a1 = mhs_objects.get("2211522001") # Muhammad Fathur
-        mhs_a2 = mhs_objects.get("2211522002") # Ahmad Zaky
-        mhs_a3 = mhs_objects.get("2211522003") # Rizky Ramadhan
-        mhs_a4 = mhs_objects.get("2211522004") # Ilham Pratama
-        mhs_a5 = mhs_objects.get("2211522005") # Daffa Al Ghifari
+        mhs_a1 = mhs_objects.get("2211522001")  # Muhammad Afiq (Gedung Putra A)
+        mhs_a2 = mhs_objects.get("2211521001")  # Aditia Pratama (Gedung Putra A)
+        mhs_a3 = mhs_objects.get("2211521002")  # Bima Arya (Gedung Putra A)
+        mhs_a4 = mhs_objects.get("2211521003")  # Candra Wijaya (Gedung Putra A)
+        mhs_a5 = mhs_objects.get("2211521004")  # Dwi Kurniawan (Gedung Putra A)
 
         sample_izins = []
         if mhs_a1:
+            # Geser ke H+5..H+7 agar tidak overlap dengan izin approved hari ini (Section 8)
             sample_izins.append({
                 "user_id": mhs_a1.id,
-                "tanggal_mulai": date(hari_ini.year, hari_ini.month, hari_ini.day),
-                "tanggal_selesai": date(hari_ini.year, hari_ini.month, min(hari_ini.day + 2, 28)),
+                "tanggal_mulai": hari_ini + timedelta(days=5),
+                "tanggal_selesai": hari_ini + timedelta(days=7),
                 "alasan": "Menghadiri resepsi pernikahan kakak kandung di kampung halaman (Bukittinggi).",
                 "jenis": "full",
                 "status": "pending",
@@ -584,8 +603,8 @@ def seed_database():
         if mhs_a2:
             sample_izins.append({
                 "user_id": mhs_a2.id,
-                "tanggal_mulai": date(hari_ini.year, hari_ini.month, hari_ini.day),
-                "tanggal_selesai": date(hari_ini.year, hari_ini.month, hari_ini.day),
+                "tanggal_mulai": hari_ini,
+                "tanggal_selesai": hari_ini,
                 "alasan": "Demam tinggi dan flu berat, istirahat di klinik kampus.",
                 "jenis": "half",
                 "status": "pending",
@@ -594,8 +613,8 @@ def seed_database():
         if mhs_a3:
             sample_izins.append({
                 "user_id": mhs_a3.id,
-                "tanggal_mulai": date(hari_ini.year, hari_ini.month, min(hari_ini.day + 1, 28)),
-                "tanggal_selesai": date(hari_ini.year, hari_ini.month, min(hari_ini.day + 3, 28)),
+                "tanggal_mulai": hari_ini + timedelta(days=1),
+                "tanggal_selesai": hari_ini + timedelta(days=3),
                 "alasan": "Mengikuti delegasi Lomba Debat Mahasiswa Nasional di Universitas Riau mewakili kampus.",
                 "jenis": "full",
                 "status": "pending",
@@ -604,27 +623,27 @@ def seed_database():
         if mhs_a4:
             sample_izins.append({
                 "user_id": mhs_a4.id,
-                "tanggal_mulai": date(hari_ini.year, hari_ini.month, max(hari_ini.day - 3, 1)),
-                "tanggal_selesai": date(hari_ini.year, hari_ini.month, max(hari_ini.day - 1, 1)),
+                "tanggal_mulai": hari_ini - timedelta(days=3),
+                "tanggal_selesai": hari_ini - timedelta(days=1),
                 "alasan": "Pulang ke rumah orang tua untuk melengkapi berkas administrasi beasiswa daerah.",
                 "jenis": "full",
                 "status": "approved",
                 "disetujui_oleh": fasil_a.id,
                 "catatan_fasil": "Disetujui. Berkas pendukung lengkap dan telah dikonfirmasi.",
-                "reviewed_at": datetime.now(),
+                "reviewed_at": now_utc_naive(),
                 "sesi_id": None
             })
         if mhs_a5:
             sample_izins.append({
                 "user_id": mhs_a5.id,
-                "tanggal_mulai": date(hari_ini.year, hari_ini.month, max(hari_ini.day - 4, 1)),
-                "tanggal_selesai": date(hari_ini.year, hari_ini.month, max(hari_ini.day - 2, 1)),
+                "tanggal_mulai": hari_ini - timedelta(days=4),
+                "tanggal_selesai": hari_ini - timedelta(days=2),
                 "alasan": "Acara kumpul dan nongkrong bersama teman di kafe luar kampus.",
                 "jenis": "half",
                 "status": "rejected",
                 "disetujui_oleh": fasil_a.id,
                 "catatan_fasil": "Alasan tidak memenuhi kriteria perizinan asrama.",
-                "reviewed_at": datetime.now(),
+                "reviewed_at": now_utc_naive(),
                 "sesi_id": sesi_malam.id
             })
 

@@ -1,22 +1,18 @@
 from functools import wraps
-from flask import jsonify
+from flask import jsonify, g
 from flask_jwt_extended import verify_jwt_in_request, get_jwt
+from app.middlewares.auth_middleware import _load_user_from_jwt
 
 
 def fasil_required(fn):
     """
-    Decorator/Middleware untuk memproteksi endpoint khusus Fasilitator.
+    Decorator/Middleware untuk memproteksi endpoint khusus Fasilitator Gedung.
     - Memverifikasi keberadaan token JWT yang valid.
-    - Memverifikasi bahwa role user dalam token adalah 'fasil' atau 'admin'.
-
-    Penggunaan:
-        @fasil_required
-        def some_endpoint():
-            ...
+    - Memverifikasi langsung ke database bahwa akun masih ada dan role adalah 'fasil'.
+    - Role 'admin' dipisahkan secara tegas ke portal /api/admin/*.
     """
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        # 1. Verifikasi JWT — akan raise exception jika token tidak valid/tidak ada
         try:
             verify_jwt_in_request()
         except Exception:
@@ -26,17 +22,32 @@ def fasil_required(fn):
                 "data": None
             }), 401
 
-        # 2. Ambil claims dari JWT dan cek role
         claims = get_jwt()
         role = claims.get("role", "")
 
-        if role not in ("fasil", "admin"):
+        if role != "fasil":
             return jsonify({
                 "success": False,
-                "message": "Akses ditolak. Endpoint ini hanya untuk Fasilitator atau Admin.",
+                "message": "Akses ditolak. Endpoint ini khusus untuk Fasilitator Gedung.",
                 "data": None
             }), 403
 
+        user = _load_user_from_jwt()
+        if not user:
+            return jsonify({
+                "success": False,
+                "message": "Pengguna tidak ditemukan atau sesi tidak valid. Silakan login kembali.",
+                "data": None
+            }), 401
+
+        if user.role != "fasil":
+            return jsonify({
+                "success": False,
+                "message": "Akses ditolak. Endpoint ini khusus untuk Fasilitator Gedung.",
+                "data": None
+            }), 403
+
+        g.current_user = user
         return fn(*args, **kwargs)
 
     return wrapper

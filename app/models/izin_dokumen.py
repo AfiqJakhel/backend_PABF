@@ -1,5 +1,5 @@
-from datetime import datetime
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive
 
 
 class IzinDokumen(db.Model):
@@ -20,7 +20,7 @@ class IzinDokumen(db.Model):
     original_name = db.Column(db.String(255), nullable=True)
     mime_type = db.Column(db.String(50), nullable=False)
     size_bytes = db.Column(db.Integer, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
 
     def __init__(self, izin_id: int = None, stored_name: str = "", original_name: str = None,
                  mime_type: str = "", size_bytes: int = 0, **kwargs):

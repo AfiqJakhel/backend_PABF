@@ -1,5 +1,5 @@
-from datetime import datetime
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive
 
 class Gedung(db.Model):
     __tablename__ = 'gedung'
@@ -8,8 +8,8 @@ class Gedung(db.Model):
     nama_gedung = db.Column(db.String(50), nullable=False, unique=True)
     jenis_penghuni = db.Column(db.String(10), nullable=False, default='L') # 'L' (Putra/Cowo) atau 'P' (Putri/Cewe)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL', use_alter=True, name='fk_gedung_user_id'), nullable=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
+    updated_at = db.Column(db.DateTime, default=now_utc_naive, onupdate=now_utc_naive)
 
     # Relasi
     fasil = db.relationship('User', foreign_keys=[user_id], backref=db.backref('gedung_binaan', uselist=False))

@@ -1,6 +1,6 @@
-from datetime import datetime
 from app.core.extensions import db
 from app.utils.polygon import wkt_to_geojson_coords
+from app.utils.timezone import now_utc_naive
 
 
 class AreaAbsensi(db.Model):
@@ -28,8 +28,8 @@ class AreaAbsensi(db.Model):
         db.ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True
     )
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
+    updated_at = db.Column(db.DateTime, default=now_utc_naive, onupdate=now_utc_naive)
 
     gedung = db.relationship(
         "Gedung",

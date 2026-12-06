@@ -5,14 +5,19 @@ Didelegasikan ke IzinService baru agar konsisten dengan scoping gedung dan statu
 
 from flask import request, jsonify
 from flask_jwt_extended import get_jwt_identity
+from app.core.extensions import db
 from app.models.user import User
 from app.services.izin_service import IzinService
 from app.schemas.izin_schemas import validate_review_izin
 
 
 def _get_fasil_user() -> User:
-    user_id = get_jwt_identity()
-    return User.query.get(user_id)
+    raw_id = get_jwt_identity()
+    try:
+        uid = int(raw_id)
+    except (TypeError, ValueError):
+        uid = raw_id
+    return db.session.get(User, uid)
 
 
 def get_daftar_izin():
@@ -33,8 +38,8 @@ def get_daftar_izin():
     status_map = {"disetujui": "approved", "ditolak": "rejected"}
     status = status_map.get(raw_status, raw_status)
 
-    page = request.args.get("page", 1, type=int)
-    per_page = min(request.args.get("per_page", 15, type=int), 50)
+    page = max(1, request.args.get("page", 1, type=int) or 1)
+    per_page = min(max(1, request.args.get("per_page", 15, type=int) or 15), 50)
 
     data, err, status_code = IzinService.get_daftar_izin_review(user, status=status, page=page, per_page=per_page)
     if err:
@@ -79,6 +84,13 @@ def proses_izin(izin_id: int):
     user = _get_fasil_user()
     if not user:
         return jsonify({"success": False, "message": "Fasilitator tidak ditemukan.", "data": None}), 401
+
+    if user.role == "admin":
+        return jsonify({
+            "success": False,
+            "message": "Akses ditolak: Administrator hanya memiliki akses baca (read-only) pada izin.",
+            "data": None
+        }), 403
 
     data = request.get_json(silent=True)
     errors, parsed = validate_review_izin(data)

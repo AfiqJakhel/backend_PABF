@@ -1,6 +1,6 @@
-from datetime import datetime
 from werkzeug.security import generate_password_hash, check_password_hash
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive
 
 class User(db.Model):
     __tablename__ = 'users'
@@ -15,8 +15,8 @@ class User(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False, default='mahasiswa') # 'mahasiswa', 'fasil', 'admin'
     kamar_id = db.Column(db.Integer, db.ForeignKey('kamar.id', ondelete='SET NULL'), nullable=True, index=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
+    updated_at = db.Column(db.DateTime, default=now_utc_naive, onupdate=now_utc_naive)
 
     # Relasi
     daftar_presensi = db.relationship('Presensi', backref='user', cascade='all, delete-orphan', lazy='dynamic')

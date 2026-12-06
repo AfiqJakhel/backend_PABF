@@ -1,5 +1,6 @@
-from datetime import datetime, date
+from datetime import date
 from app.core.extensions import db
+from app.utils.timezone import now_utc_naive, today_wib
 
 
 # ─── Konstanta domain izin ───────────────────────────────────────────────────
@@ -26,8 +27,8 @@ class Izin(db.Model):
     id = db.Column(db.Integer, primary_key=True, autoincrement=True)
     # user_id = mahasiswa_id (nama kolom lama dipertahankan agar non-destruktif)
     user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
-    tanggal_mulai = db.Column(db.Date, nullable=False, default=date.today)
-    tanggal_selesai = db.Column(db.Date, nullable=False, default=date.today)
+    tanggal_mulai = db.Column(db.Date, nullable=False, default=today_wib)
+    tanggal_selesai = db.Column(db.Date, nullable=False, default=today_wib)
     # alasan = keterangan/catatan dari mahasiswa
     alasan = db.Column(db.Text, nullable=False)
     status = db.Column(db.String(20), nullable=False, default=STATUS_PENDING)  # pending|approved|rejected|cancelled
@@ -40,8 +41,8 @@ class Izin(db.Model):
     sesi_id = db.Column(db.Integer, db.ForeignKey('sesi_presensi.id', ondelete='RESTRICT'), nullable=True)
     reviewed_at = db.Column(db.DateTime, nullable=True)
     cancelled_at = db.Column(db.DateTime, nullable=True)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=now_utc_naive)
+    updated_at = db.Column(db.DateTime, default=now_utc_naive, onupdate=now_utc_naive)
 
     sesi = db.relationship('SesiPresensi')
     dokumen = db.relationship(
@@ -55,8 +56,8 @@ class Izin(db.Model):
                  jenis: str = JENIS_FULL, sesi_id: int = None, **kwargs):
         super().__init__(**kwargs)
         self.user_id = user_id
-        self.tanggal_mulai = tanggal_mulai or date.today()
-        self.tanggal_selesai = tanggal_selesai or date.today()
+        self.tanggal_mulai = tanggal_mulai or today_wib()
+        self.tanggal_selesai = tanggal_selesai or today_wib()
         self.alasan = alasan
         self.status = status
         self.file_bukti = file_bukti

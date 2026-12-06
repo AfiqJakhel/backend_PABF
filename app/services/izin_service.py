@@ -8,8 +8,9 @@ Mengatur aturan bisnis:
 - Menyediakan get_izin_status(mahasiswa_id, tanggal, sesi_id) untuk modul rekap absensi
 """
 
-from datetime import datetime, date
+from datetime import date
 from typing import Tuple, Optional, Dict, Any, List
+from app.utils.timezone import now_utc_naive
 from werkzeug.datastructures import FileStorage
 from app.core.extensions import db
 from app.models.izin import (
@@ -115,11 +116,11 @@ class IzinService:
             db.session.commit()
             return izin.to_dict(), None, 201
 
-        except Exception as e:
+        except Exception:
             db.session.rollback()
             if saved_stored_name:
                 delete_izin_document_file(saved_stored_name)
-            return None, f"Gagal menyimpan pengajuan izin: {str(e)}", 500
+            return None, "Terjadi kesalahan internal saat menyimpan pengajuan izin. Silakan coba lagi.", 500
 
     @staticmethod
     def batalkan_izin(izin_id: int, user: User) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
@@ -130,7 +131,7 @@ class IzinService:
         if err:
             return None, err, status_code
 
-        now = datetime.utcnow()
+        now = now_utc_naive()
         success = IzinRepository.atomic_cancel(izin_id=izin_id, mahasiswa_id=user.id, cancelled_at=now)
         if not success:
             return None, "Gagal membatalkan izin: status izin telah berubah atau sudah diproses.", 409
@@ -150,7 +151,7 @@ class IzinService:
 
         target_status = parsed_data["status"]
         catatan = parsed_data.get("catatan")
-        now = datetime.utcnow()
+        now = now_utc_naive()
 
         success = IzinRepository.atomic_review(
             izin_id=izin_id,
@@ -253,8 +254,19 @@ class IzinService:
     @staticmethod
     def get_izin_status_by_kode(mahasiswa_id: int, tanggal: date, kode_sesi: str) -> Optional[str]:
         """
-        Helper tambahan untuk rekap yang memeriksa berdasarkan kode sesi presensi (misal 'subuh', 'malam').
+        Helper rekap berdasarkan kode sesi presensi (misal 'subuh', 'malam').
+        Jika kode tidak dikenal di `sesi_presensi` (misal 'kegiatan'), hanya izin `full`
+        yang mengembalikan 'izin' — izin `half` sesi lain tidak ikut dianggap izin.
         """
         sesi = SesiPresensiRepository.get_by_kode(kode_sesi)
-        sesi_id = sesi.id if sesi else None
-        return IzinService.get_izin_status(mahasiswa_id, tanggal, sesi_id)
+        if sesi:
+            return IzinService.get_izin_status(mahasiswa_id, tanggal, sesi.id)
+        # Kode sesi tidak ditemukan: hanya cocokkan izin bertipe full
+        full_izin = Izin.query.filter(
+            Izin.user_id == mahasiswa_id,
+            Izin.status == STATUS_APPROVED,
+            Izin.jenis == JENIS_FULL,
+            Izin.tanggal_mulai <= tanggal,
+            Izin.tanggal_selesai >= tanggal,
+        ).first()
+        return "izin" if full_izin else None
