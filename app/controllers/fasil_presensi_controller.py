@@ -426,9 +426,11 @@ def get_daftar_verifikasi():
 
 def export_rekap():
     """
-    GET /api/fasil/presensi/export[?gedung_id=<id>]
+    GET /api/fasil/presensi/export[?gedung_id=<id>&mode=summary|detail]
     - Untuk `fasil`: mengabaikan parameter gedung_id (anti-spoofing, selalu gedung binaannya).
     - Untuk `admin`: mengekspor semua gedung atau gedung terpilih via `?gedung_id=<id>`.
+    - `mode=summary` (default): ekspor rekap seluruh mahasiswa di gedung (termasuk yang 0 presensi).
+    - `mode=detail`: ekspor log detail transaksi presensi per kejadian.
     - Seluruh sel disanitasi dari CSV Formula Injection.
     """
     gedung, _is_admin, err_resp, code = resolve_building_scope(require_building_for_admin=False)
@@ -438,6 +440,14 @@ def export_rekap():
     tgl_mulai_str = request.args.get("tanggal_mulai", "").strip()
     tgl_selesai_str = request.args.get("tanggal_selesai", "").strip()
     tipe_sesi = request.args.get("sesi", "").strip() or None
+    mode = (request.args.get("mode", "summary").strip().lower() or "summary")
+
+    if mode not in ("summary", "detail"):
+        return jsonify({
+            "success": False,
+            "message": "Parameter 'mode' harus 'summary' atau 'detail'.",
+            "data": None
+        }), 400
 
     if not tgl_mulai_str or not tgl_selesai_str:
         return jsonify({
@@ -459,56 +469,89 @@ def export_rekap():
             "data": None
         }), 400
 
-    query = Presensi.query.filter(
-        Presensi.tanggal >= tgl_mulai,
-        Presensi.tanggal <= tgl_selesai,
-    )
-    if gedung is not None:
-        query = query.filter(_presensi_building_filter(gedung.id))
-    if tipe_sesi and tipe_sesi != "all":
-        query = query.filter(Presensi.sesi == tipe_sesi)
-
-    records = query.order_by(Presensi.tanggal.desc(), Presensi.waktu.desc()).all()
-    gedung_name_map = {g.id: g.nama_gedung for g in Gedung.query.all()}
-
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow([
-        "NIM", "Nama Mahasiswa", "Gedung", "Kamar", "Tanggal", "Waktu",
-        "Sesi", "Status", "Keterangan", "Lokasi Valid", "Latitude", "Longitude", "Area Polygon"
-    ])
+    label_slug = gedung.nama_gedung.replace(" ", "_").lower() if gedung else "semua_gedung"
 
-    for r in records:
-        mhs_nama = r.user.nama if r.user else "-"
-        kamar_str = r.user.kamar_ref.nomor_kamar if r.user and r.user.kamar_ref else "-"
-        rec_gid = r.gedung_id or (r.user.kamar_ref.gedung_id if r.user and r.user.kamar_ref else None)
-        rec_gedung_nama = gedung_name_map.get(rec_gid, gedung.nama_gedung if gedung else "-")
-        waktu_str = r.waktu.strftime("%H:%M:%S") if r.waktu else "-"
-        lokasi_valid = "Ya" if r.area_absensi_id else "Tidak (Luar Zona)"
-        area_str = r.area.nama if r.area else "-"
+    if mode == "summary":
+        summary_rows = PresensiRepository.get_rekap_summary(
+            tgl_mulai,
+            tgl_selesai,
+            tipe_sesi,
+            gedung_id=gedung.id if gedung else None,
+        )
+        writer.writerow([
+            "NIM", "Nama Mahasiswa", "Gedung", "Kamar",
+            "Hadir", "Terlambat", "Izin", "Sakit", "Alfa",
+            "Total Sesi", "Persentase (%)", "Periode", "Sesi"
+        ])
+        periode_str = f"{tgl_mulai_str} s/d {tgl_selesai_str}"
+        sesi_label = tipe_sesi if (tipe_sesi and tipe_sesi != "all") else "Semua Sesi"
+        for row in summary_rows:
+            writer.writerow([
+                _sanitize_csv_cell(row["nim"]),
+                _sanitize_csv_cell(row["nama"]),
+                _sanitize_csv_cell(row["gedung"]),
+                _sanitize_csv_cell(row["kamar"]),
+                row["hadir"],
+                row["terlambat"],
+                row["izin"],
+                row["sakit"],
+                row["alfa"],
+                row["total"],
+                row["persentase"],
+                periode_str,
+                _sanitize_csv_cell(sesi_label),
+            ])
+        filename = f"rekap_presensi_{label_slug}_{tgl_mulai_str}_{tgl_selesai_str}.csv"
+    else:
+        query = Presensi.query.filter(
+            Presensi.tanggal >= tgl_mulai,
+            Presensi.tanggal <= tgl_selesai,
+        )
+        if gedung is not None:
+            query = query.filter(_presensi_building_filter(gedung.id))
+        if tipe_sesi and tipe_sesi != "all":
+            query = query.filter(Presensi.sesi == tipe_sesi)
+
+        records = query.order_by(Presensi.tanggal.desc(), Presensi.waktu.desc()).all()
+        gedung_name_map = {g.id: g.nama_gedung for g in Gedung.query.all()}
 
         writer.writerow([
-            _sanitize_csv_cell(r.nim),
-            _sanitize_csv_cell(mhs_nama),
-            _sanitize_csv_cell(rec_gedung_nama),
-            _sanitize_csv_cell(kamar_str),
-            r.tanggal.isoformat() if r.tanggal else "-",
-            waktu_str,
-            _sanitize_csv_cell(r.sesi),
-            _sanitize_csv_cell(r.status),
-            _sanitize_csv_cell(r.keterangan or "-"),
-            lokasi_valid,
-            str(r.latitude) if r.latitude is not None else "-",
-            str(r.longitude) if r.longitude is not None else "-",
-            _sanitize_csv_cell(area_str),
+            "NIM", "Nama Mahasiswa", "Gedung", "Kamar", "Tanggal", "Waktu",
+            "Sesi", "Status", "Keterangan", "Lokasi Valid", "Latitude", "Longitude", "Area Polygon"
         ])
 
+        for r in records:
+            mhs_nama = r.user.nama if r.user else "-"
+            kamar_str = r.user.kamar_ref.nomor_kamar if r.user and r.user.kamar_ref else "-"
+            rec_gid = r.gedung_id or (r.user.kamar_ref.gedung_id if r.user and r.user.kamar_ref else None)
+            rec_gedung_nama = gedung_name_map.get(rec_gid, gedung.nama_gedung if gedung else "-")
+            waktu_str = r.waktu.strftime("%H:%M:%S") if r.waktu else "-"
+            lokasi_valid = "Ya" if r.area_absensi_id else "Tidak (Luar Zona)"
+            area_str = r.area.nama if r.area else "-"
+
+            writer.writerow([
+                _sanitize_csv_cell(r.nim),
+                _sanitize_csv_cell(mhs_nama),
+                _sanitize_csv_cell(rec_gedung_nama),
+                _sanitize_csv_cell(kamar_str),
+                r.tanggal.isoformat() if r.tanggal else "-",
+                waktu_str,
+                _sanitize_csv_cell(r.sesi),
+                _sanitize_csv_cell(r.status),
+                _sanitize_csv_cell(r.keterangan or "-"),
+                lokasi_valid,
+                str(r.latitude) if r.latitude is not None else "-",
+                str(r.longitude) if r.longitude is not None else "-",
+                _sanitize_csv_cell(area_str),
+            ])
+        filename = f"log_presensi_{label_slug}_{tgl_mulai_str}_{tgl_selesai_str}.csv"
+
     csv_data = output.getvalue()
-    label_slug = gedung.nama_gedung.replace(" ", "_").lower() if gedung else "semua_gedung"
-    filename = f"rekap_presensi_{label_slug}_{tgl_mulai_str}_{tgl_selesai_str}.csv"
 
     return Response(
         csv_data,
-        mimetype="text/csv",
+        mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )

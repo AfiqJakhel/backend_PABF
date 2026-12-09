@@ -510,6 +510,78 @@ def test_csv_formula_injection_sanitized(env):
     csv_text = res.data.decode("utf-8-sig")
     assert "'=CMD|" in csv_text
 
+    res_detail = client.get(
+        f"/api/fasil/presensi/export?tanggal_mulai={today_str}&tanggal_selesai={today_str}&mode=detail",
+        headers=fasil_b_hdr,
+    )
+    assert res_detail.status_code == 200
+    assert "'=CMD|" in res_detail.data.decode("utf-8-sig")
+
+
+def test_export_csv_summary_includes_all_building_students_and_modes(env):
+    client = env["client"]
+    fasil_a_hdr = _auth(env["tokens"]["fasil_a"])
+    ids = env["ids"]
+    today_d = today_wib()
+    today_str = today_d.isoformat()
+
+    mhs_zero = User(
+        nim="2211521099",
+        nama="Mahasiswa Belum Absen",
+        role="mahasiswa",
+        jekel="L",
+        kamar_id=ids["kamar_a"],
+    )
+    mhs_zero.set_password("mhs123")
+    db.session.add(mhs_zero)
+
+    temp_presensi = Presensi(
+        user_id=ids["mhs_a"],
+        nim="2211521001",
+        gedung_id=ids["gedung_a"],
+        tanggal=today_d,
+        waktu=now_wib_naive(),
+        sesi="malam",
+        status="hadir",
+    )
+    db.session.add(temp_presensi)
+    db.session.commit()
+
+    try:
+        # 1. Default mode=summary includes ALL students in Gedung A (including 0 attendance)
+        res_summary = client.get(
+            f"/api/fasil/presensi/export?tanggal_mulai={today_str}&tanggal_selesai={today_str}",
+            headers=fasil_a_hdr,
+        )
+        assert res_summary.status_code == 200
+        summary_csv = res_summary.data.decode("utf-8")
+        assert "Hadir,Terlambat,Izin,Sakit,Alfa,Total Sesi,Persentase (%)" in summary_csv
+        assert "2211521001" in summary_csv
+        assert "2211521099,Mahasiswa Belum Absen" in summary_csv
+        assert "2211522001" not in summary_csv
+
+        # 2. mode=detail exports per-transaction audit rows (excludes 0-attendance student)
+        res_detail = client.get(
+            f"/api/fasil/presensi/export?tanggal_mulai={today_str}&tanggal_selesai={today_str}&mode=detail",
+            headers=fasil_a_hdr,
+        )
+        assert res_detail.status_code == 200
+        detail_csv = res_detail.data.decode("utf-8")
+        assert "Area Polygon" in detail_csv
+        assert "2211521001" in detail_csv
+        assert "2211521099" not in detail_csv
+
+        # 3. Invalid mode returns HTTP 400
+        res_invalid = client.get(
+            f"/api/fasil/presensi/export?tanggal_mulai={today_str}&tanggal_selesai={today_str}&mode=invalid",
+            headers=fasil_a_hdr,
+        )
+        assert res_invalid.status_code == 400
+    finally:
+        db.session.delete(temp_presensi)
+        db.session.delete(mhs_zero)
+        db.session.commit()
+
 
 def test_verifikasi_get_does_not_mutate_terlambat_to_alfa(env):
     client = env["client"]
